@@ -111,6 +111,49 @@ impl io::Write for Shake128 {
     }
 }
 
+#[cfg_attr(docsrs, doc(cfg(feature = "safe_api")))]
+/// Example: reading squeeze output from Shake128 with [`Read`](std::io::Read).
+/// ```rust
+/// use orion::{
+///     hazardous::hash::sha3::shake128::Shake128,
+///     errors::UnknownCryptoError,
+/// };
+/// use std::io::Read;
+///
+/// let mut hasher = Shake128::new();
+/// hasher.absorb(b"some data")?;
+///
+/// let mut dest = [0u8; 32];
+/// hasher.read_exact(&mut dest)?;
+///
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[cfg(feature = "safe_api")]
+impl io::Read for Shake128 {
+    /// Squeeze output of the XOF into the given buffer, filling it entirely.
+    /// If this function returns the `Ok` variant, it's guaranteed that it
+    /// will contain the length of the buffer passed to [`Read`](std::io::Read).
+    /// Note that this function is just a small wrapper over
+    /// [`Shake128::squeeze`](crate::hazardous::hash::sha3::shake128::Shake128::squeeze).
+    ///
+    /// Because the SHAKE-128 squeeze stream is unbounded, this function never
+    /// returns `Ok(0)` for a non-empty buffer. Bounding the amount of output
+    /// read is the caller's responsibility.
+    ///
+    /// ## Errors:
+    /// This function will only ever return the [`std::io::ErrorKind::Other`]()
+    /// variant when it returns an error. Additionally, this will always contain Orion's
+    /// [`UnknownCryptoError`] type.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        self.squeeze(buf).map_err(io::Error::other)?;
+        Ok(buf.len())
+    }
+}
+
 impl Shake128 {
     /// Initialize a `Shake128` struct.
     pub fn new() -> Self {
@@ -207,7 +250,7 @@ mod public {
     #[cfg(feature = "safe_api")]
     mod test_io_impls {
         use crate::hazardous::hash::sha3::shake128::Shake128;
-        use std::io::Write;
+        use std::io::{Read, Write};
 
         #[quickcheck]
         fn prop_hasher_write_same_as_update(data: Vec<u8>, outlen: u16) -> bool {
@@ -231,6 +274,49 @@ mod public {
             hasher_a._state.compare_state_to_other(&hasher_b._state);
 
             hash_a == hash_b
+        }
+
+        #[quickcheck]
+        /// Reading the squeeze output in arbitrary-sized chunks through
+        /// `io::Read` must produce the same output as a single `squeeze()`
+        /// of the same total length.
+        fn prop_hasher_read_same_as_squeeze(data: Vec<u8>, outlen: u16, chunk: u8) -> bool {
+            let mut hasher_a = Shake128::new();
+            let mut hasher_b = hasher_a.clone();
+
+            hasher_a.absorb(&data).unwrap();
+            hasher_b.absorb(&data).unwrap();
+
+            let mut hash_a = vec![0u8; outlen as usize];
+            let mut hash_b = vec![0u8; outlen as usize];
+
+            // A zero-sized chunk would never make progress, so read at
+            // least one byte at a time.
+            let chunk = if chunk == 0 { 1 } else { chunk as usize };
+
+            let mut filled = 0;
+            while filled < hash_a.len() {
+                let end = core::cmp::min(filled + chunk, hash_a.len());
+                let read = hasher_a.read(&mut hash_a[filled..end]).unwrap();
+                assert_eq!(read, end - filled);
+                filled = end;
+            }
+
+            hasher_b.squeeze(&mut hash_b).unwrap();
+
+            hash_a == hash_b
+        }
+
+        #[test]
+        /// Reading into an empty buffer must be a no-op that does not
+        /// touch the underlying state.
+        fn test_read_empty_buffer_is_noop() {
+            let mut hasher = Shake128::new();
+            hasher.absorb(b"some data").unwrap();
+            let mut other = hasher.clone();
+
+            assert_eq!(other.read(&mut []).unwrap(), 0);
+            hasher._state.compare_state_to_other(&other._state);
         }
     }
 }
