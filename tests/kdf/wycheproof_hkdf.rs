@@ -48,8 +48,6 @@ fn wycheproof_runner(path: &str) {
                 _ => panic!("Unexpected test outcome for Wycheproof test"),
             };
 
-            dbg!(&test);
-
             if tests.algorithm.contains("SHA-256") {
                 super::hkdf256_test_runner(
                     None,
