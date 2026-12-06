@@ -99,14 +99,14 @@ impl Drop for ChunkState {
 impl core::fmt::Debug for ChunkState {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // The *cv* contains the key before the first iteration in
-        // *keyed hash* mode. It is omitted.
-        f.debug_struct("ChunkState")
-            .field("chunk_counter", &self.chunk_counter)
-            .field("block", &self.block)
-            .field("block_len", &self.block_len)
-            .field("blocks_compressed", &self.blocks_compressed)
-            .field("flags", &self.flags)
-            .finish()
+        // *keyed hash* mode. The *block* buffer contains input that
+        // may be secret. Both are omitted.
+        write!(
+            f,
+            "ChunkState {{ chunk_counter: {:?}, block: [***OMITTED***], block_len: {:?}, \
+             blocks_compressed: {:?}, flags: {:?} }}",
+            self.chunk_counter, self.block_len, self.blocks_compressed, self.flags
+        )
     }
 }
 
@@ -579,12 +579,15 @@ mod tests {
     #[cfg(feature = "safe_api")]
     // format! is only available with std
     fn test_chunkstate_omitted_debug() {
-        let chunk = ChunkState::new(&[12345u32; 8], 1, 0u32);
+        let mut chunk = ChunkState::new(&[12345u32; 8], 1, 0u32);
+        // Absorb a known non-zero block so both the key-bearing *cv*
+        // and the input-bearing *block* hold identifiable data.
+        chunk.update(&[0xAB; 64]);
 
         let test_debug_contents = format!("{:?}", chunk);
         assert!(!test_debug_contents.contains(&format!("{:?}", chunk.cv)));
+        assert!(!test_debug_contents.contains(&format!("{:?}", chunk.block)));
         assert!(test_debug_contents.contains(&format!("{:?}", chunk.chunk_counter)));
-        assert!(test_debug_contents.contains(&format!("{:?}", chunk.block)));
         assert!(test_debug_contents.contains(&format!("{:?}", chunk.block_len)));
         assert!(test_debug_contents.contains(&format!("{:?}", chunk.blocks_compressed)));
         assert!(test_debug_contents.contains(&format!("{:?}", chunk.flags)));
