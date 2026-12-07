@@ -73,6 +73,7 @@ where
         self.consistency(data);
         self.consistency(&[0u8; 0]);
         self.produces_same_state(data);
+        self.incremental_absorb_and_squeeze(data);
 
         self.double_finalize_with_reset_no_update_ok(data);
         self.double_finalize_with_reset_ok(data);
@@ -88,6 +89,7 @@ where
         self.consistency(&Self::DEFAULT_INPUT);
         self.consistency(&[0u8; 0]);
         self.produces_same_state(&Self::DEFAULT_INPUT);
+        self.incremental_absorb_and_squeeze(&Self::DEFAULT_INPUT);
 
         // Following test requires std.
         self.incremental_processing_with_leftover();
@@ -107,6 +109,7 @@ where
         self.consistency(&Self::DEFAULT_INPUT);
         self.consistency(&[0u8; 0]);
         self.produces_same_state(&Self::DEFAULT_INPUT);
+        self.incremental_absorb_and_squeeze(&Self::DEFAULT_INPUT);
         self.double_finalize_with_reset_no_update_ok(&Self::DEFAULT_INPUT);
         self.double_finalize_with_reset_ok(&Self::DEFAULT_INPUT);
         self.update_after_finalize_err(&Self::DEFAULT_INPUT);
@@ -204,6 +207,60 @@ where
         T::compare_states(&state_1, &state_2);
         T::compare_states(&state_2, &state_3);
         T::compare_states(&state_3, &state_4);
+    }
+
+    /// Related bug: https://github.com/orion-rs/orion/issues/46
+    /// Test that absorbing the input incrementally, split into two
+    /// chunks at every possible index, produces the same output as
+    /// absorbing the whole input in a single call. Also test that
+    /// squeezing a fixed total output in multiple smaller calls
+    /// produces the same output as squeezing it in a single call.
+    ///
+    /// This check is allocation-free, using only the provided input
+    /// and fixed-size stack buffers, so it can also run without std.
+    fn incremental_absorb_and_squeeze(&self, data: &[u8]) {
+        // NOTE: 256 is just some arbitrarily chosen number.
+        let mut one_shot_result = [0u8; 256];
+
+        // new(), update(), finalize()
+        let mut state_one_shot = self._initial_context.clone();
+        state_one_shot.absorb(data).unwrap();
+        state_one_shot.squeeze(&mut one_shot_result).unwrap();
+
+        // new(), update(), update(), finalize() with the input split
+        // at every index. The split at 0 and at data.len() also covers
+        // empty absorb() calls.
+        for split in 0..=data.len() {
+            let mut state = self._initial_context.clone();
+            state.absorb(&data[..split]).unwrap();
+            state.absorb(&data[split..]).unwrap();
+
+            let mut res = [0u8; 256];
+            state.squeeze(&mut res).unwrap();
+
+            assert_eq!(one_shot_result, res);
+        }
+
+        // new(), update(), finalize() in smaller squeeze() calls:
+        // Squeeze byte-for-byte until one blocksize worth of output
+        // remains, then squeeze the rest in a single call, so that both
+        // small calls with leftover in the internal buffer and a larger
+        // call are exercised.
+        let mut state = self._initial_context.clone();
+        state.absorb(data).unwrap();
+
+        let mut incremental_result = [0u8; 256];
+        let byte_for_byte_len = 256 - self.blocksize.min(256);
+        for idx in 0..byte_for_byte_len {
+            state
+                .squeeze(&mut incremental_result[idx..idx + 1])
+                .unwrap();
+        }
+        state
+            .squeeze(&mut incremental_result[byte_for_byte_len..])
+            .unwrap();
+
+        assert_eq!(one_shot_result, incremental_result);
     }
 
     #[cfg(feature = "safe_api")]
