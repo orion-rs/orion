@@ -34,7 +34,7 @@
 //!
 //! # Example:
 //! ```rust
-//! use orion::hazardous::hash::sha3::shake256::Shake256;
+//! use orion::hazardous::hash::sha3::shake256::{digest, Shake256};
 //!
 //! // Using the streaming interface
 //! let mut state = Shake256::new();
@@ -43,15 +43,20 @@
 //! let mut dest = [0u8; 64];
 //! state.squeeze(&mut dest[..32])?;
 //! state.squeeze(&mut dest[32..])?;
+//!
+//! // Using the one-shot interface
+//! let mut dest_one_shot = [0u8; 64];
+//! digest(b"Hello world", &mut dest_one_shot)?;
 //! # Ok::<(), orion::errors::UnknownCryptoError>(())
 //! ```
 //! [`absorb()`]: shake256::Shake256::absorb
 //! [`reset()`]: shake256::Shake256::reset
 //! [`squeeze()`]: shake256::Shake256::squeeze
+//! [`digest()`]: shake256::digest
 
 use super::Shake;
 use crate::{errors::UnknownCryptoError, hazardous::hpke::length_prefix};
-#[cfg(feature = "safe_api")]
+#[cfg(feature = "safeApi")]
 use std::io;
 
 /// Rate of SHAKE-256.
@@ -69,7 +74,7 @@ impl Default for Shake256 {
     }
 }
 
-#[cfg_attr(docsrs, doc(cfg(feature = "safe_api")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "safeApi")))]
 /// Example: hashing from a [`Read`](std::io::Read)er with Shake256.
 /// ```rust
 /// use orion::{
@@ -88,7 +93,7 @@ impl Default for Shake256 {
 ///
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[cfg(feature = "safe_api")]
+#[cfg(feature = "safeApi")]
 impl io::Write for Shake256 {
     /// Update the hasher's internal state with *all* of the bytes given.
     /// If this function returns the `Ok` variant, it's guaranteed that it
@@ -166,6 +171,19 @@ impl Shake256 {
     }
 }
 
+#[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
+/// One-shot SHAKE-256: absorbs `data` and squeezes exactly `dest.len()` bytes
+/// into `dest`.
+///
+/// # Parameters:
+/// - `data`: The data to be hashed.
+/// - `dest`: The variable-sized output buffer.
+pub fn digest(data: &[u8], dest: &mut [u8]) -> Result<(), UnknownCryptoError> {
+    let mut state = Shake256::new();
+    state.absorb(data)?;
+    state.squeeze(dest)
+}
+
 // Testing public functions in the module.
 #[cfg(test)]
 mod public {
@@ -179,7 +197,7 @@ mod public {
     }
 
     #[test]
-    #[cfg(feature = "safe_api")]
+    #[cfg(feature = "safeApi")]
     fn test_debug_impl() {
         let initial_state = Shake256::new();
         let debug = format!("{initial_state:?}");
@@ -220,7 +238,7 @@ mod public {
         }
 
         #[quickcheck]
-        #[cfg(feature = "safe_api")]
+        #[cfg(feature = "safeApi")]
         /// Related bug: https://github.com/orion-rs/orion/issues/46
         /// Test different streaming state usage patterns.
         fn prop_input_to_consistency(data: Vec<u8>) -> bool {
@@ -233,7 +251,53 @@ mod public {
         }
     }
 
-    #[cfg(feature = "safe_api")]
+    #[test]
+    fn test_digest_matches_streaming() {
+        // Output spanning multiple squeeze blocks, plus one byte.
+        let mut one_shot = [0u8; SHAKE_256_RATE * 2 + 1];
+        digest(b"Hello world", &mut one_shot).unwrap();
+
+        let mut state = Shake256::new();
+        state.absorb(b"Hello world").unwrap();
+        let mut streaming = [0u8; SHAKE_256_RATE * 2 + 1];
+        state.squeeze(&mut streaming).unwrap();
+
+        assert_eq!(one_shot, streaming);
+    }
+
+    #[test]
+    fn test_digest_empty_input() {
+        // Output shorter than the rate.
+        let mut one_shot = [0u8; 16];
+        digest(&[], &mut one_shot).unwrap();
+
+        let mut state = Shake256::new();
+        state.absorb(&[]).unwrap();
+        let mut streaming = [0u8; 16];
+        state.squeeze(&mut streaming).unwrap();
+
+        assert_eq!(one_shot, streaming);
+    }
+
+    #[cfg(feature = "safeApi")]
+    mod test_one_shot {
+        use super::*;
+
+        #[quickcheck]
+        fn prop_digest_same_as_streaming(data: Vec<u8>, outlen: u16) -> bool {
+            let mut one_shot = vec![0u8; outlen as usize];
+            digest(&data, &mut one_shot).unwrap();
+
+            let mut state = Shake256::new();
+            state.absorb(&data).unwrap();
+            let mut streaming = vec![0u8; outlen as usize];
+            state.squeeze(&mut streaming).unwrap();
+
+            one_shot == streaming
+        }
+    }
+
+    #[cfg(feature = "safeApi")]
     mod test_io_impls {
         use crate::hazardous::hash::sha3::shake256::Shake256;
         use std::io::Write;
