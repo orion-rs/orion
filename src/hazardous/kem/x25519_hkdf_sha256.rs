@@ -538,4 +538,40 @@ mod public {
 
         assert_eq!(shared_secret_1, shared_secret_2);
     }
+
+    #[cfg(feature = "safe_api")]
+    use crate::test_framework::kem_interface::{KemTester, TestableKem};
+
+    #[cfg(feature = "safe_api")]
+    impl TestableKem<SharedSecret, PublicKey> for KeyPair {
+        fn keygen(seed: &[u8]) -> Result<(Vec<u8>, Vec<u8>), UnknownCryptoError> {
+            let kp = KeyPair::derive(seed)?;
+
+            Ok((
+                kp.public().as_ref().to_vec(),
+                kp.private().unprotected_as_ref().to_vec(),
+            ))
+        }
+
+        fn ciphertext_from_bytes(b: &[u8]) -> Result<PublicKey, UnknownCryptoError> {
+            PublicKey::try_from(b)
+        }
+
+        fn encap(ek: &[u8]) -> Result<(SharedSecret, PublicKey), UnknownCryptoError> {
+            KeyPair::encap(&PublicKey::try_from(ek)?)
+        }
+
+        fn decap(dk: &[u8], c: &PublicKey) -> Result<SharedSecret, UnknownCryptoError> {
+            KeyPair::decap(c, &PrivateKey::try_from(dk)?)
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "safe_api")]
+    fn run_basic_kem_tests() {
+        // The seed only needs to be at least 32 bytes, which a freshly generated
+        // private key satisfies.
+        let seed = PrivateKey::generate().unwrap();
+        KemTester::<KeyPair, SharedSecret, PublicKey>::run_all_tests(seed.unprotected_as_ref());
+    }
 }
