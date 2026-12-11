@@ -250,7 +250,7 @@ where
         state.absorb(data).unwrap();
 
         let mut incremental_result = [0u8; 256];
-        let byte_for_byte_len = 256 - self.blocksize.min(256);
+        let byte_for_byte_len = 256 - core::cmp::min(self.blocksize, 256);
         for idx in 0..byte_for_byte_len {
             state
                 .squeeze(&mut incremental_result[idx..idx + 1])
