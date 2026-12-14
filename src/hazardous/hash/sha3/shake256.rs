@@ -138,17 +138,14 @@ impl io::Read for Shake256 {
     ///
     /// Because the SHAKE-256 squeeze stream is unbounded, this function never
     /// returns `Ok(0)` for a non-empty buffer. Bounding the amount of output
-    /// read is the caller's responsibility.
+    /// read is the caller's responsibility. A read into an empty buffer returns
+    /// `Ok(0)` and finalizes the absorb state, as `squeeze` does.
     ///
     /// ## Errors:
     /// This function will only ever return the [`std::io::ErrorKind::Other`]()
     /// variant when it returns an error. Additionally, this will always contain Orion's
     /// [`UnknownCryptoError`] type.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-
         self.squeeze(buf).map_err(io::Error::other)?;
         Ok(buf.len())
     }
@@ -337,15 +334,21 @@ mod public {
         }
 
         #[test]
-        /// Reading into an empty buffer must be a no-op that does not
-        /// touch the underlying state.
-        fn test_read_empty_buffer_is_noop() {
+        fn test_read_empty_buffer_finalizes_like_squeeze() {
             let mut hasher = Shake256::new();
             hasher.absorb(b"some data").unwrap();
             let mut other = hasher.clone();
 
+            hasher.squeeze(&mut []).unwrap();
             assert_eq!(other.read(&mut []).unwrap(), 0);
             hasher._state.compare_state_to_other(&other._state);
+            assert!(other.absorb(b"more data").is_err());
+
+            let mut expected = [0; 32];
+            let mut actual = [0; 32];
+            hasher.squeeze(&mut expected).unwrap();
+            other.read_exact(&mut actual).unwrap();
+            assert_eq!(actual, expected);
         }
     }
 }
