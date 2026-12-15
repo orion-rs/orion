@@ -1,17 +1,6 @@
 //! Generates the public data for the ML-KEM decapsulation entry points: for each
 //! parameter set, `ek` and `H(ek)` of a valid decapsulation key, and a valid
 //! ciphertext for it.
-//!
-//! `checkct_mlkem*_decap` makes the secret parts of the key (`dk_pke`, `z`)
-//! symbolic and uses these concrete values for the rest:
-//! - with a concrete `ek`, the solver does not have to reason about SHA3
-//!   preimages in the check of `H(ek)`, and the matrix sampled from `ek` during
-//!   re-encryption is concrete;
-//! - the ciphertext is public, so a concrete one loses nothing for the
-//!   constant-time property, but keeps BINSEC's formulas (and memory use) much smaller.
-//!
-//! Generating them here, with the Orion being verified, keeps them valid if
-//! Orion's encodings change.
 
 use std::fmt::Write as _;
 
