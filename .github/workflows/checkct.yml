@@ -66,6 +66,7 @@ jobs:
         with:
           directory: .
           timeout: 1800
+          jobs: 2
           checks: ${{ matrix.checks }}
           # Supported targets report failure immediately
           # best-effort ones list them all

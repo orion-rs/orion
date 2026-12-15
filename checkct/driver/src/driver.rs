@@ -62,13 +62,8 @@ pub fn checkct_x25519_scalarmul_base() {
 }
 
 #[checkct]
-pub fn checkct_x25519_scalarmul() {
-    let sk = x25519::PrivateKey::from(secret::<32>());
-    // Concrete peer key (the base point).
-    let mut pk = [0u8; 32];
-    pk[0] = 9;
-    let pk = x25519::PublicKey::from(pk);
-    black_box(x25519::key_agreement(&sk, &pk).ok());
+pub fn checkct_x25519_mont_ladder() {
+    black_box(x25519::mont_ladder_bytes(&secret::<32>(), &public::<32>()));
 }
 
 // ML-KEM
