@@ -30,3 +30,33 @@ jobs:
 
       - name: Run cargo clippy on tests
         run: cargo clippy --all-features --tests -- -D warnings
+
+  checkct-lints:
+    name: rustfmt and clippy (checkct)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        # A separate workspace, with the nightly pinned in checkct/rust-toolchain.toml.
+        working-directory: checkct
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        run: rustup toolchain install && rustup component add rustfmt clippy
+
+      - name: Run cargo fmt
+        run: cargo fmt --all -- --check
+
+      # Only the linux-gnu targets: aarch64 covers the `getauxval` stub in main.rs, which is
+      # compiled only for AArch64 Linux. No `--all-targets`: the driver is a no_std binary,
+      # which cannot be built as a test harness.
+      - name: Run cargo clippy
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            echo "::group::clippy $target"
+            CARGO_BUILD_TARGET="$target" cargo clippy --release -- -D warnings
+            echo "::endgroup::"
+          done

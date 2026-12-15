@@ -41,7 +41,11 @@ macro_rules! mlkem {
         let ek_len = 384 * $k + 32;
         assert_eq!(dk.len(), pke + ek_len + 64);
         array($out, concat!($prefix, "_EK"), &dk[pke..pke + ek_len]);
-        array($out, concat!($prefix, "_H"), &dk[pke + ek_len..pke + ek_len + 32]);
+        array(
+            $out,
+            concat!($prefix, "_H"),
+            &dk[pke + ek_len..pke + ek_len + 32],
+        );
         array($out, concat!($prefix, "_CT"), ct.as_ref());
     }};
 }

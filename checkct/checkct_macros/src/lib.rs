@@ -2,8 +2,9 @@ use proc_macro::TokenStream;
 use proc_macro2::{Literal, Span};
 use quote::quote;
 use syn::{
+    Error, Ident, ItemFn, LitStr, Result, Token,
     parse::{Parse, ParseStream},
-    parse_macro_input, Error, Ident, ItemFn, LitStr, Result, Token,
+    parse_macro_input,
 };
 
 struct AttributeArgs {

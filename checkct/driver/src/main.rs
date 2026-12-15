@@ -27,6 +27,7 @@ pub extern "C" fn getauxval(_kind: core::ffi::c_ulong) -> core::ffi::c_ulong {
 /// The analysis of a path stops when it reaches this function.
 #[unsafe(no_mangle)]
 #[inline(never)]
+#[allow(clippy::empty_loop)] // binsec stops at this function, so it must not do anything.
 pub extern "C" fn __checkct_panic() -> ! {
     loop {}
 }

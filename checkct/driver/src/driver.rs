@@ -1,5 +1,5 @@
 //! Constant-time verification Orion
-//! 
+//!
 //! `PrivateRng` yields secret (symbolic) bytes and `PublicRng` public (symbolic)
 //! bytes. Values that are neither are concrete.
 
@@ -7,10 +7,12 @@ use crate::rng::{PrivateRng, PublicRng};
 use checkct_macros::checkct;
 use core::hint::black_box;
 use orion::hazardous::{
-    dsa::{FieldElement as MlDsaFieldElement, MlDsa44, MlDsa65, MlDsa87, MlDsaParameters, Standard},
+    dsa::{
+        FieldElement as MlDsaFieldElement, MlDsa44, MlDsa65, MlDsa87, MlDsaParameters, Standard,
+    },
     ecc::x25519,
     kem::{self, FieldElement as MlKemFieldElement},
-    mac::poly1305::{OneTimeKey, POLY1305_KEYSIZE, Poly1305, Tag},
+    mac::poly1305::{OneTimeKey, POLY1305_KEYSIZE, Poly1305},
     stream::chacha20::{CHACHA_KEYSIZE, SecretKey},
 };
 
@@ -143,15 +145,38 @@ macro_rules! mlkem_decap {
     };
 }
 
-mlkem_decap!(checkct_mlkem512_decap, mlkem512, 2, MLKEM512_EK, MLKEM512_H, MLKEM512_CT);
-mlkem_decap!(checkct_mlkem768_decap, mlkem768, 3, MLKEM768_EK, MLKEM768_H, MLKEM768_CT);
-mlkem_decap!(checkct_mlkem1024_decap, mlkem1024, 4, MLKEM1024_EK, MLKEM1024_H, MLKEM1024_CT);
+mlkem_decap!(
+    checkct_mlkem512_decap,
+    mlkem512,
+    2,
+    MLKEM512_EK,
+    MLKEM512_H,
+    MLKEM512_CT
+);
+mlkem_decap!(
+    checkct_mlkem768_decap,
+    mlkem768,
+    3,
+    MLKEM768_EK,
+    MLKEM768_H,
+    MLKEM768_CT
+);
+mlkem_decap!(
+    checkct_mlkem1024_decap,
+    mlkem1024,
+    4,
+    MLKEM1024_EK,
+    MLKEM1024_H,
+    MLKEM1024_CT
+);
 
 // ML-DSA
 
 #[checkct]
 pub fn checkct_montgomery_reduce() {
-    black_box(orion::hazardous::dsa::montgomery_reduce(PrivateRng.next_u64()));
+    black_box(orion::hazardous::dsa::montgomery_reduce(
+        PrivateRng.next_u64(),
+    ));
 }
 
 /// A secret field element in `[0, q)`.
