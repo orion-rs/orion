@@ -297,6 +297,20 @@ impl FieldElement {
     }
 }
 
+#[doc(hidden)]
+#[cfg(feature = "ct-test")]
+/// [`mont_ladder`] on raw bytes, for constant-time verification (checkct) only
+pub fn mont_ladder_bytes(
+    scalar: &[u8; PRIVATE_KEY_SIZE],
+    u_coord: &[u8; PUBLIC_KEY_SIZE],
+) -> [u8; SHARED_KEY_SIZE] {
+    mont_ladder(
+        &X25519PrivateKey::clamp(scalar),
+        FieldElement::from_bytes(u_coord),
+    )
+    .as_bytes()
+}
+
 /// Scalar multiplication using the Montgomery Ladder (a.k.a "scalarmult")
 ///
 /// Refs:
