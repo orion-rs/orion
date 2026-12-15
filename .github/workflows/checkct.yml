@@ -1,0 +1,69 @@
+name: Constant-time (carg-checkct (BINSEC))
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches:
+      - "*"
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+# We don't need to run older workflows for the same PR's, since we always want the output of the newest ones.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checkct:
+    name: checkct (${{ matrix.target }}, ${{ matrix.tier }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: ${{ matrix.tier == 'best-effort' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Division is variable-time on all of these, so `dividend,divisor` is always checked.
+          - target: x86_64-unknown-linux-gnu
+            tier: supported # In supported list!
+            checks: control-flow,memory-access,dividend,divisor
+          # cargo-checkct's default AArch64 target. checkct/.cargo/config.toml disables
+          # `strict-align` and enables non-leaf frame pointers, so the code is the same as
+          # for aarch64-unknown-linux-gnu.
+          - target: aarch64-unknown-none
+            tier: supported # In supported list!
+            checks: control-flow,memory-access,dividend,divisor
+          - target: thumbv7em-none-eabihf # Cortex-M4/M7
+            tier: supported # In supported list!
+            checks: control-flow,memory-access,dividend,divisor
+          - target: thumbv7m-none-eabi # Cortex-M3: early-terminating UMULL
+            tier: best-effort
+            checks: control-flow,memory-access,dividend,divisor,multiplication
+          - target: thumbv6m-none-eabi # Cortex-M0: no conditional execution
+            tier: best-effort
+            checks: control-flow,memory-access,dividend,divisor
+          - target: riscv32imac-unknown-none-elf # no conditional move without Zicond
+            tier: best-effort
+            checks: control-flow,memory-access,dividend,divisor,multiplication
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Install (also caches) BINSEC, nightly pinned in checkct/rust-toolchain.toml. 
+      # Adds a results table to the job summary.
+      - name: Run cargo-checkct
+        uses: Ledger-Donjon/cargo-checkct@614f52edcdc3edb1cc35e1d8630ae0ebdfb46d78 # main 2026-12-14
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        with:
+          directory: .
+          timeout: 1800
+          checks: ${{ matrix.checks }}
+          # Supported targets report failure immediately
+          # best-effort ones list them all
+          all-leaks: ${{ matrix.tier == 'best-effort' }}

@@ -15,9 +15,37 @@ The following are threats, which are considered out-of-scope for Orion.
 - Any side-channel other than timing-based
 - Hardware-related issues
 - Leaking sensitive memory[1]
-- Timing-based side-channels when not building in release mode
+- Timing-based side-channels when not building in release mode (including `debug_assertions = true`)
+- Timing-based side-channels when building for a target that is not [tested to be constant-time](#constant-time-targets)
+- Timing-based side-channels when building with [`overflow_checks = true`](#overflow-checks)
 
 [1] Wiping sensitive memory is performed on a best-effort approach. However, sensitive memory being wiped or not leaked, cannot be guaranteed. See more in the [wiki](https://github.com/orion-rs/orion/wiki/Security#memory).
+
+### Constant-time targets
+CI checks the `release` machine code of Orion with [cargo-checkct](https://github.com/Ledger-Donjon/cargo-checkct) (uses BINSEC) to ensure no variable-time code is introduced in secret-dependent code. The following targets fail CI when a leak is found.
+
+**Tested targets**:
+| Target | Notes |
+|---|---|
+| `x86_64-unknown-linux-gnu` | |
+| `aarch64-unknown-none` | Built without `strict-align` and with non-leaf frame pointers, so the code is the same as for `aarch64-unknown-linux-gnu` |
+| `thumbv7em-none-eabihf` | Cortex-M4/M7 |
+
+The checks use each target's default `target-cpu` and target features. The targets that `cargo-checkct` supports is what currently sets our fundamental constant-time testing scope. The other tests in `orion-dudect` are statistical, which are too noisy on shared GitHub Actions runners and have/still do require(d) testing on bare metal hardware as well (which then further puts requirements on bare-metal hardware available for testing).
+
+CI also runs the following targets for information only. These target ISAs lack conditional-move/jump instructions or have variable-time multipliers, meaning leaks can often be observed. 
+
+They do not fail CI but are used for development purposes and further local testing:
+- `thumbv7m-none-eabi` (Cortex-M3)
+- `thumbv6m-none-eabi` (Cortex-M0/M0+)
+- `riscv32imac-unknown-none-elf`
+
+Timing side-channels falling outside the scope of the explicitly targeted platforms will not constitute a vulnerability, but reports of them to maintainer email or as issues/patches are very welcome. 
+
+#### `overflow-checks`
+Rust's default-`release` profile sets `overflow-checks = false`, which Orion assumes is done as well. 
+
+Some platforms and architectures produce variable-time code, introduced by either limitations of or the platform itself, that was designed to run in constant-time. We have recently received multiple reports of this.
 
 ### Supported versions
 Currently, only the latest version, released on [crates.io](https://crates.io/crates/orion), receives testing and is supported with security fixes.

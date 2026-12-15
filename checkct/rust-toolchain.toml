@@ -1,0 +1,6 @@
+[toolchain]
+# Nightly because they rely on the unstable `-Zbuild-std`
+# NOTE: Remember to pin this when trying to reproduce a crash
+channel = "nightly-2026-12-15"
+profile = "minimal"
+components = ["rust-src"]

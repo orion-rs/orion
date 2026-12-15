@@ -1,0 +1,17 @@
+# `build.target` is chosen per run with CARGO_BUILD_TARGET, in the
+# cargo-checkct step of .github/workflows/checkct.yml or for the host. 
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld", "-C", "relocation-model=static"]
+
+[target.aarch64-unknown-none]
+rustflags = ["-C", "target-feature=-strict-align", "-C", "force-frame-pointers=non-leaf", "-Z", "unstable-options"]
+
+# Kept so that the Linux target can still be checked with local tooling.
+# Native libraries are not linked, since crates detecting CPU features at runtime depend on libc.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld", "-C", "relocation-model=static", "-Z", "link-native-libraries=no"]
+
+[unstable]
+build-std = ["core", "panic_abort"]
+build-std-features = ["compiler-builtins-mem"]

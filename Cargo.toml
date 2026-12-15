@@ -11,7 +11,7 @@ readme = "README.md"
 repository = "https://github.com/orion-rs/orion"
 documentation = "https://docs.rs/orion"
 license = "MIT"
-exclude = [".gitignore", ".travis.yml", "tests/*"]
+exclude = [".gitignore", ".travis.yml", "tests/*", "checkct/*", "tools/*"]
 
 [dependencies]
 subtle = { version = "^2.2.2", default-features = false }
