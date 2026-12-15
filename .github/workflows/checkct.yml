@@ -54,12 +54,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # Install (also caches) BINSEC, nightly pinned in checkct/rust-toolchain.toml. 
+      - name: Select target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: printf '\n[build]\ntarget = "%s"\n' "$TARGET" >> checkct/.cargo/config.toml
+
+      # Install (also caches) BINSEC, nightly pinned in checkct/rust-toolchain.toml.
       # Adds a results table to the job summary.
       - name: Run cargo-checkct
         uses: Ledger-Donjon/cargo-checkct@614f52edcdc3edb1cc35e1d8630ae0ebdfb46d78 # main 2026-12-14
-        env:
-          CARGO_BUILD_TARGET: ${{ matrix.target }}
         with:
           directory: .
           timeout: 1800
