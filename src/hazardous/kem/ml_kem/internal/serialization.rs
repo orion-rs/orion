@@ -41,13 +41,24 @@ fn bits_to_bytes(bits: &[u8], bytes: &mut [u8]) {
 
 /// FIPS-203, Algorithm 4.
 /// Little-endian order.
+///
+// NOTE(brycx): Old code was per bit, we loop it here to avoid LLVM
+// turning it into vectorized NEON and requiring too many value to symbolically track,
+// to allow BINSEC cargo-checkct to work.
 pub fn bytes_to_bits(bytes: &[u8], bits: &mut [u8]) {
     debug_assert_eq!(bytes.len() * 8, bits.len());
 
     for (by, bi) in bytes.iter().zip(bits.chunks_exact_mut(u8::BITS as usize)) {
-        for (idx, exact_bit) in bi.iter_mut().enumerate() {
-            *exact_bit = (by >> idx) & 1;
-        }
+        let x = u64::from(*by);
+        let bits = (x & 0x01)
+            | ((x & 0x02) << 7)
+            | ((x & 0x04) << 14)
+            | ((x & 0x08) << 21)
+            | ((x & 0x10) << 28)
+            | ((x & 0x20) << 35)
+            | ((x & 0x40) << 42)
+            | ((x & 0x80) << 49);
+        bi.copy_from_slice(&bits.to_le_bytes());
     }
 
     debug_assert!(bits.iter().all(|x| *x == 0 || *x == 1));
@@ -78,17 +89,15 @@ impl ByteSerialization {
 
     /// FIPS-203, Algorithm 6.
     /// d = 1.
-    #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn decode_1(inbytes: &[u8], out: &mut [FieldElement]) {
+        // NOTE(brycx): Old code was per bit, we loop it here to avoid LLVM
+        // turning it into vectorized NEON and requiring too many value to symbolically track,
+        // to allow BINSEC cargo-checkct to work.
         for (b, s) in inbytes.iter().zip(out.chunks_exact_mut(8)) {
-            s[0].0 = ((b & 0x01) >> (7 - 7) as u16) as u32;
-            s[1].0 = ((b & 0x02) >> (7 - 6) as u16) as u32;
-            s[2].0 = ((b & 0x04) >> (7 - 5) as u16) as u32;
-            s[3].0 = ((b & 0x08) >> (7 - 4) as u16) as u32;
-            s[4].0 = ((b & 0x10) >> (7 - 3) as u16) as u32;
-            s[5].0 = ((b & 0x20) >> (7 - 2) as u16) as u32;
-            s[6].0 = ((b & 0x40) >> (7 - 1) as u16) as u32;
-            s[7].0 = ((b & 0x80) >> (7 - 0) as u16) as u32;
+            let b = u32::from(*b);
+            for (j, fe) in s.iter_mut().enumerate() {
+                fe.0 = (b >> j) & 1;
+            }
         }
     }
 
