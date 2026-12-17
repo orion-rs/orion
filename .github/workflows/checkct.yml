@@ -21,7 +21,6 @@ jobs:
     name: checkct (${{ matrix.target }}, ${{ matrix.tier }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    continue-on-error: ${{ matrix.tier == 'best-effort' }}
     strategy:
       fail-fast: false
       matrix:
@@ -61,13 +60,23 @@ jobs:
 
       # Install (also caches) BINSEC, nightly pinned in checkct/rust-toolchain.toml.
       # Adds a results table to the job summary.
+      # Only supported targets should fail job. 
       - name: Run cargo-checkct
+        id: checkct
+        continue-on-error: ${{ matrix.tier == 'best-effort' }}
         uses: Ledger-Donjon/cargo-checkct@614f52edcdc3edb1cc35e1d8630ae0ebdfb46d78 # main 2026-12-14
         with:
           directory: .
           timeout: 1800
           jobs: 2
           checks: ${{ matrix.checks }}
-          # Supported targets report failure immediately
-          # best-effort ones list them all
           all-leaks: ${{ matrix.tier == 'best-effort' }}
+
+      - name: Report best-effort result
+        if: matrix.tier == 'best-effort' && steps.checkct.outcome != 'success'
+        env:
+          TARGET: ${{ matrix.target }}
+          OUTCOME: ${{ steps.checkct.outcome }}
+        run: |
+          echo "::warning title=checkct (best-effort)::$TARGET is not verified constant-time (cargo-checkct: $OUTCOME)."
+          printf '\n> [!WARNING]\n> Best-effort target `%s`: cargo-checkct %s.\n' "$TARGET" "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
