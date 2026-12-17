@@ -1,8 +1,8 @@
 # `build.target` is chosen per run: .github/workflows/checkct.yml appends a `[build]` table
 # here, and tools/checkct sets CARGO_BUILD_TARGET. Without either, it builds for the host.
 
-# [target.x86_64-unknown-linux-gnu]
-# rustflags = ["-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld", "-C", "relocation-model=static"]
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld", "-C", "relocation-model=static"]
 
 [target.aarch64-unknown-none]
 rustflags = ["-C", "target-feature=-strict-align", "-C", "force-frame-pointers=non-leaf", "-Z", "unstable-options"]
