@@ -328,6 +328,7 @@ impl Neg for FieldElement<Standard> {
 /// it is however illegal to operate on two polynomials from different domains
 /// at the same time.
 pub struct RingElement {
+    /// RingElement's coefficients.
     pub coefficients: [FieldElement<Standard>; 256],
 }
 
@@ -339,6 +340,7 @@ impl Zeroize for RingElement {
 }
 
 impl RingElement {
+    /// [`RingElement`] zero.
     pub fn zero() -> Self {
         Self {
             coefficients: [FieldElement::zero(); 256],

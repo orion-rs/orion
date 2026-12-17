@@ -8,7 +8,8 @@ use checkct_macros::checkct;
 use core::hint::black_box;
 use orion::hazardous::{
     dsa::{
-        FieldElement as MlDsaFieldElement, MlDsa44, MlDsa65, MlDsa87, MlDsaParameters, Standard,
+        FieldElement as MlDsaFieldElement, MlDsa44, MlDsa65, MlDsa87, MlDsaParameters,
+        RingElement as MlDsaRingElement, Standard,
     },
     ecc::x25519,
     kem::{self, FieldElement as MlKemFieldElement},
@@ -235,6 +236,66 @@ pub fn checkct_sk_decode_mldsa87() {
     const SK: usize = MlDsa87::PRIVATE_KEY_SIZE;
     let sk = mldsa_sk::<MlDsa87, SK>();
     black_box(MlDsa87::sk_decode::<{ MlDsa87::DIM_K }, { MlDsa87::DIM_L }>(&sk).ok());
+}
+
+// ML-DSA `sk_decode`
+//
+// `checkct_sk_decode_*` decode all K + L secret polynomials and t0 in one run.
+// BINSEC needs more than 1 GiB memory for ML-DSA-44 and more than 1.7 GiB for
+// ML-DSA-65/87, on every target. To avoid the OOM, these check the per-polynomial unpack only,
+// but in a few MiB (the range check is `checkct_is_outside_bound_*`). They do not
+// cover the entire sk_decode entirely
+
+/// One valid secret eta-packed polynomial of `N`/`ETA_BITPACK_SIZE` bytes.
+fn mldsa_eta_poly<const N: usize>() -> [u8; N] {
+    let width = N * 8 / 256;
+    let value_mask = (1u32 << (width - 1)) - 1;
+    let mut out = [0u8; N];
+    let (mut acc, mut bits, mut pos) = (0u32, 0, 0);
+    for _ in 0..256 {
+        acc |= (u32::from(secret::<1>()[0]) & value_mask) << bits;
+        bits += width;
+        while bits >= 8 {
+            out[pos] = acc as u8;
+            acc >>= 8;
+            bits -= 8;
+            pos += 1;
+        }
+    }
+    out
+}
+
+#[checkct]
+pub fn checkct_sk_decode_stage_eta_mldsa44() {
+    let v = mldsa_eta_poly::<{ MlDsa44::ETA_BITPACK_SIZE }>();
+    let mut w = MlDsaRingElement::zero();
+    MlDsa44::bitunpack_ring_element_eta(&v, &mut w);
+    black_box(w);
+}
+
+#[checkct]
+pub fn checkct_sk_decode_stage_eta_mldsa65() {
+    let v = mldsa_eta_poly::<{ MlDsa65::ETA_BITPACK_SIZE }>();
+    let mut w = MlDsaRingElement::zero();
+    MlDsa65::bitunpack_ring_element_eta(&v, &mut w);
+    black_box(w);
+}
+
+#[checkct]
+pub fn checkct_sk_decode_stage_eta_mldsa87() {
+    let v = mldsa_eta_poly::<{ MlDsa87::ETA_BITPACK_SIZE }>();
+    let mut w = MlDsaRingElement::zero();
+    MlDsa87::bitunpack_ring_element_eta(&v, &mut w);
+    black_box(w);
+}
+
+/// t0: every 13-bit value is valid. The unpacking is the same for every parameter set.
+#[checkct]
+pub fn checkct_sk_decode_stage_t0() {
+    let v = secret::<{ MlDsa44::D_BITPACK_SIZE }>();
+    let mut w = MlDsaRingElement::zero();
+    MlDsa44::bitunpack_ring_element_d(&v, &mut w);
+    black_box(w);
 }
 
 #[checkct]

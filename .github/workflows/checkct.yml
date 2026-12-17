@@ -20,7 +20,7 @@ jobs:
   checkct:
     name: checkct (${{ matrix.target }}, ${{ matrix.tier }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -29,9 +29,6 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             tier: supported # In supported list!
             checks: control-flow,memory-access,dividend,divisor
-          # cargo-checkct's default AArch64 target. checkct/.cargo/config.toml disables
-          # `strict-align` and enables non-leaf frame pointers, so the code is the same as
-          # for aarch64-unknown-linux-gnu.
           - target: aarch64-unknown-none
             tier: supported # In supported list!
             checks: control-flow,memory-access,dividend,divisor
@@ -59,24 +56,26 @@ jobs:
         run: printf '\n[build]\ntarget = "%s"\n' "$TARGET" >> checkct/.cargo/config.toml
 
       # Install (also caches) BINSEC, nightly pinned in checkct/rust-toolchain.toml.
-      # Adds a results table to the job summary.
-      # Only supported targets should fail job. 
-      - name: Run cargo-checkct
-        id: checkct
-        continue-on-error: ${{ matrix.tier == 'best-effort' }}
+      - name: Install cargo-checkct
         uses: Ledger-Donjon/cargo-checkct@614f52edcdc3edb1cc35e1d8630ae0ebdfb46d78 # main 2026-12-14
         with:
-          directory: .
-          timeout: 1800
-          jobs: 2
-          checks: ${{ matrix.checks }}
-          all-leaks: ${{ matrix.tier == 'best-effort' }}
+          setup-only: true
 
-      - name: Report best-effort result
-        if: matrix.tier == 'best-effort' && steps.checkct.outcome != 'success'
+      - name: Install the pinned nightly
+        working-directory: checkct
+        run: rustup toolchain install
+
+      # Adds a results table to the job summary.
+      # Only supported targets should fail job.
+      - name: Run cargo-checkct
         env:
+          TIER: ${{ matrix.tier }}
           TARGET: ${{ matrix.target }}
-          OUTCOME: ${{ steps.checkct.outcome }}
+          CHECKS: ${{ matrix.checks }}
         run: |
-          echo "::warning title=checkct (best-effort)::$TARGET is not verified constant-time (cargo-checkct: $OUTCOME)."
-          printf '\n> [!WARNING]\n> Best-effort target `%s`: cargo-checkct %s.\n' "$TARGET" "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$TIER" == supported ]]; then
+            cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS"
+          else
+            timeout --signal=KILL 75m cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS" --all-leaks \
+              || echo "::warning title=checkct (best-effort)::$TARGET is not verified constant-time."
+          fi
