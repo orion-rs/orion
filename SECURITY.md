@@ -28,7 +28,7 @@ CI checks the `release` machine code of Orion with [cargo-checkct](https://githu
 | Target | Notes |
 |---|---|
 | `x86_64-unknown-linux-gnu` | |
-| `aarch64-unknown-none` | Built without `strict-align` and with non-leaf frame pointers, so the code is the same as for `aarch64-unknown-linux-gnu` |
+| `aarch64-unknown-none` | |
 | `thumbv7em-none-eabihf` | Cortex-M4/M7 |
 
 The checks use each target's default `target-cpu` and target features. The targets that `cargo-checkct` supports is what currently sets our fundamental constant-time testing scope. The other tests in `orion-dudect` are statistical, which are too noisy on shared GitHub Actions runners and have/still do require(d) testing on bare metal hardware as well (which then further puts requirements on bare-metal hardware available for testing).

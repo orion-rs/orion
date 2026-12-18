@@ -1,4 +1,4 @@
-name: Constant-time (carg-checkct (BINSEC))
+name: Constant-time (cargo-checkct (BINSEC))
 permissions:
   contents: read
 
@@ -20,8 +20,7 @@ jobs:
   checkct:
     name: checkct (${{ matrix.target }}, ${{ matrix.tier }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    continue-on-error: ${{ matrix.tier == 'best-effort' }}
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -30,9 +29,6 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             tier: supported # In supported list!
             checks: control-flow,memory-access,dividend,divisor
-          # cargo-checkct's default AArch64 target. checkct/.cargo/config.toml disables
-          # `strict-align` and enables non-leaf frame pointers, so the code is the same as
-          # for aarch64-unknown-linux-gnu.
           - target: aarch64-unknown-none
             tier: supported # In supported list!
             checks: control-flow,memory-access,dividend,divisor
@@ -60,14 +56,27 @@ jobs:
         run: printf '\n[build]\ntarget = "%s"\n' "$TARGET" >> checkct/.cargo/config.toml
 
       # Install (also caches) BINSEC, nightly pinned in checkct/rust-toolchain.toml.
-      # Adds a results table to the job summary.
-      - name: Run cargo-checkct
+      - name: Install cargo-checkct
         uses: Ledger-Donjon/cargo-checkct@614f52edcdc3edb1cc35e1d8630ae0ebdfb46d78 # main 2026-12-14
         with:
-          directory: .
-          timeout: 1800
-          jobs: 2
-          checks: ${{ matrix.checks }}
-          # Supported targets report failure immediately
-          # best-effort ones list them all
-          all-leaks: ${{ matrix.tier == 'best-effort' }}
+          setup-only: true
+
+      - name: Install the pinned nightly
+        working-directory: checkct
+        run: rustup toolchain install
+
+      # Adds a results table to the job summary.
+      # Only supported targets should fail job.
+      - name: Run cargo-checkct (supported)
+        if: matrix.tier == 'supported'
+        env:
+          CHECKS: ${{ matrix.checks }}
+        run: cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS"
+
+      - name: Run cargo-checkct (best-effort)
+        if: matrix.tier == 'best-effort'
+        continue-on-error: true
+        env:
+          CHECKS: ${{ matrix.checks }}
+        run: cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS"
+

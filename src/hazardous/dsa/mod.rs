@@ -31,5 +31,5 @@ pub use ml_dsa::mldsa87;
 #[cfg(feature = "ct-test")]
 pub use ml_dsa::internal::{
     MlDsa44, MlDsa65, MlDsa87, MlDsaParameters,
-    fe::{Domain, FieldElement, Standard, montgomery_reduce},
+    fe::{Domain, FieldElement, RingElement, Standard, montgomery_reduce},
 };

@@ -1,6 +1,8 @@
 [toolchain]
 # Nightly because they rely on the unstable `-Zbuild-std`
 # NOTE: Remember to pin this when trying to reproduce a crash
-channel = "nightly-2026-12-15"
+# NOTE: Do not bump later than nightly-2026-08-05 for now: >= nightly-2026-08-06 LLVM emits 4-register
+# NEON `tbl` in ML-KEM `EncapKey::from_bytes` on aarch64, which BINSEC does not yet support.
+channel = "nightly-2026-08-05"
 profile = "minimal"
 components = ["rust-src"]
