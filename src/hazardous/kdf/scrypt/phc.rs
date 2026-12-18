@@ -127,6 +127,9 @@ impl TryFrom<&str> for ScryptPhc {
             .ok_or(UnknownCryptoError)?
             .split(',')
             .collect::<Vec<&str>>();
+        if param_parts_split.len() != 3 {
+            return Err(UnknownCryptoError);
+        }
 
         let logn = if let Some(logn) = param_parts_split.first() {
             parse_decimal_value(logn.strip_prefix("ln=").ok_or(UnknownCryptoError)?)?
@@ -440,5 +443,14 @@ mod test {
         assert!(ScryptPhc::try_from("$scrypt$ln,16=r,8=p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
         assert!(ScryptPhc::try_from("$scrypt$ln,16,r,8,p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
         assert!(ScryptPhc::try_from("$scrypt$ln=16=r=8=p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+    }
+
+    #[test]
+    fn test_extra_parameters_rejected() {
+        // Only ln, r and p are defined; a fourth parameter (or a trailing
+        // comma producing an empty one) must not be silently ignored.
+        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1,x=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1,$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1,p=2$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
     }
 }
