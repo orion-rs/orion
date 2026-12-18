@@ -1,4 +1,4 @@
-name: Constant-time (carg-checkct (BINSEC))
+name: Constant-time (cargo-checkct (BINSEC))
 permissions:
   contents: read
 
@@ -67,15 +67,16 @@ jobs:
 
       # Adds a results table to the job summary.
       # Only supported targets should fail job.
-      - name: Run cargo-checkct
+      - name: Run cargo-checkct (supported)
+        if: matrix.tier == 'supported'
         env:
-          TIER: ${{ matrix.tier }}
-          TARGET: ${{ matrix.target }}
           CHECKS: ${{ matrix.checks }}
-        run: |
-          if [[ "$TIER" == supported ]]; then
-            cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS"
-          else
-            timeout --signal=KILL 75m cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS" --all-leaks \
-              || echo "::warning title=checkct (best-effort)::$TARGET is not verified constant-time."
-          fi
+        run: cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS"
+
+      - name: Run cargo-checkct (best-effort)
+        if: matrix.tier == 'best-effort'
+        continue-on-error: true
+        env:
+          CHECKS: ${{ matrix.checks }}
+        run: cargo-checkct run --dir . --timeout 1800 --jobs 2 --checks "$CHECKS"
+
