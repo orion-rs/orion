@@ -65,6 +65,7 @@
 use crate::errors::UnknownCryptoError;
 use crate::generics::GenerateSecret;
 use crate::generics::{ByteArrayData, TypeSpec};
+use cmov::Cmov;
 use core::ops::{Add, Mul, Sub};
 
 pub use crate::generics::Public;
@@ -204,8 +205,9 @@ impl FieldElement {
 
     /// A conditional-swap operation.
     fn conditional_swap(swap: u8, a: &mut Self, b: &mut Self) {
-        // The function fiat_25519_selectznz is a multi-limb conditional select.
-        use fiat_curve25519_u64::fiat_25519_selectznz;
+        // SECURITY: Previously we used fiat_curve25519_u64::fiat_25519_selectznz
+        // but due to logic in mont_ladder(), LLVM optimized this into conditional
+        // jumps.
 
         // SAFETY: This is a part of fiat input bounds.
         debug_assert!(swap == 1 || swap == 0);
@@ -213,8 +215,10 @@ impl FieldElement {
         let tmp_a = *a;
         let tmp_b = *b;
 
-        fiat_25519_selectznz(&mut a.0.0, swap, &tmp_a.0.0, &tmp_b.0.0);
-        fiat_25519_selectznz(&mut b.0.0, swap, &tmp_b.0.0, &tmp_a.0.0);
+        // SECURITY: Uses `asm!` when available on CPU, `read_volatile`/`black_box()`
+        // fallback when those are not available.
+        a.0.0.cmovnz(&tmp_b.0.0, swap);
+        b.0.0.cmovnz(&tmp_a.0.0, swap);
     }
 
     /// Square the `FieldElement` and reduce the result.
