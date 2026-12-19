@@ -196,14 +196,15 @@ impl FieldElement<Standard> {
         let mut rem = self.0 - r1 * two_gamma2;
         debug_assert!((0..2 * two_gamma2).contains(&rem));
 
-        let c = (rem.wrapping_sub(two_gamma2) >> 31) ^ 1;
+        let rem_sub = rem.wrapping_sub(two_gamma2);
+        let c = (rem_sub >> 31) ^ 1;
         r1 += c;
-        rem -= c * two_gamma2;
+        rem.cmovnz(&rem_sub, c as u8);
         debug_assert!((0..two_gamma2).contains(&rem));
         r1 += (rem.wrapping_sub(P::GAMMA_2 + 1) >> 31) ^ 1;
 
-        let mask = 0u32.wrapping_sub(P::DECOMPOSE_W1_MAX.wrapping_sub(r1) >> 31);
-        r1 &= !mask;
+        let wrap = (P::DECOMPOSE_W1_MAX.wrapping_sub(r1) >> 31) as u8;
+        r1.cmovnz(&0u32, wrap);
 
         let r0 = conditional_sub_u32(self.0 + DILITHIUM_Q - r1 * two_gamma2);
 
