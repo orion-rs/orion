@@ -139,6 +139,9 @@ impl TryFrom<&str> for Argon2Phc {
             .ok_or(UnknownCryptoError)?
             .split(',')
             .collect::<Vec<&str>>();
+        if param_parts_split.len() != 3 {
+            return Err(UnknownCryptoError);
+        }
 
         let memory = if let Some(mem) = param_parts_split.first() {
             parse_decimal_value(mem.strip_prefix("m=").ok_or(UnknownCryptoError)?)?
@@ -515,5 +518,14 @@ mod test {
         assert!(Argon2Phc::try_from("$argon2i$v=19$m,65536=t,3=p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
         assert!(Argon2Phc::try_from("$argon2i$v=19$m,65536,t,3,p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
         assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536=t=3=p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+    }
+
+    #[test]
+    fn test_extra_parameters_rejected() {
+        // Only m, t and p are defined; a fourth parameter (or a trailing
+        // comma producing an empty one) must not be silently ignored.
+        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1,x=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1,$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1,p=2$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
     }
 }
