@@ -335,8 +335,12 @@ pub(crate) fn expand_mask<const CLEN: usize, const K: usize, const L: usize, P: 
     for r in 0..L as u16 {
         let mut h = ctx.clone();
         // NOTE: This would require an unrealistic amount of rejections
-        // to actually overflow
-        if let Some(kappa_r) = (kappa as u16).checked_add(r) {
+        // to actually overflow.
+        // kappa should be in range [IntegerToBytes(., 2)]
+        if let Some(kappa_r) = kappa
+            .checked_add(u32::from(r))
+            .and_then(|kappa_r| u16::try_from(kappa_r).ok())
+        {
             h.absorb(&kappa_r.to_le_bytes())?;
             h.squeeze(v.as_mut())?;
             P::bitunpack_ring_element_gamma(v.as_ref(), &mut y[r as usize]);
@@ -379,6 +383,22 @@ mod test {
                 u16::MAX as u32
             )
             .is_err()
+        );
+        // The signing loop increments kappa by L, so for L = 4 the first value
+        // that does not fit in u16 is 65536 (kappa as u16 == 0).
+        assert!(
+            expand_mask::<{ MlDsa44::CLEN }, { MlDsa44::DIM_K }, { MlDsa44::DIM_L }, MlDsa44>(
+                &seed,
+                u16::MAX as u32 + 1
+            )
+            .is_err()
+        );
+        assert!(
+            expand_mask::<{ MlDsa44::CLEN }, { MlDsa44::DIM_K }, { MlDsa44::DIM_L }, MlDsa44>(
+                &seed,
+                u16::MAX as u32 - (MlDsa44::DIM_L as u32 - 1)
+            )
+            .is_ok()
         );
     }
 
