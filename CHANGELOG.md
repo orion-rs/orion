@@ -1,8 +1,10 @@
 ### 0.18.2
 
-**Date:** TBD, 2026.
+**Date:** December 19, 2026.
 
 **Changelog:**
+- **SECURITY**: ([GHSA-vqwq-233m-mhm2](https://github.com/orion-rs/orion/security/advisories/GHSA-vqwq-233m-mhm2)) (commit [`b9df85206d9b2f077e5c2239d158e78e0e6ba8ac`](https://github.com/orion-rs/orion/commit/b9df85206d9b2f077e5c2239d158e78e0e6ba8ac)).
+- **SECURITY**: ([GHSA-43q9-cfqw-qrgw](https://github.com/orion-rs/orion/security/advisories/GHSA-43q9-cfqw-qrgw)) (commit [`c2e46dde2cad2e3ac59e88e75667deaab6f46010`](https://github.com/orion-rs/orion/commit/c2e46dde2cad2e3ac59e88e75667deaab6f46010)).
 - Update SECURITY.md policy and add BINSEC-based constant-time codegen testing to CI ([#716](https://github.com/orion-rs/orion/pull/716)).
 - Reject extra parameters in P-H-C strings for Argon2 and scrypt ([#719](https://github.com/orion-rs/orion/pull/719), credits: [baimocn](https://github.com/baimocn)).
 - Various improvements to testing framework ([#707](https://github.com/orion-rs/orion/pull/707), [#709](https://github.com/orion-rs/orion/pull/709), credits: [@chiragroy2007](https://github.com/chiragroy2007)).
