@@ -188,7 +188,7 @@ impl ChaCha20Poly1305 {
         auth_ctx.process_pad_to_blocksize(ad)?;
         auth_ctx.process_pad_to_blocksize(ciphertext)?;
 
-        debug_assert_eq!(size_of::<u64>() * 2, POLY1305_BLOCKSIZE);
+        debug_assert_eq!(size_of::<u64>().checked_mul(2), Some(POLY1305_BLOCKSIZE));
         let mut tmp_pad = [0u8; POLY1305_BLOCKSIZE];
         tmp_pad[0..8].copy_from_slice(&ad_len.to_le_bytes());
         tmp_pad[8..16].copy_from_slice(&ct_len.to_le_bytes());
@@ -258,7 +258,7 @@ impl ChaCha20Poly1305 {
             }
         }
 
-        debug_assert_eq!(size_of::<u64>() * 2, POLY1305_BLOCKSIZE);
+        debug_assert_eq!(size_of::<u64>().checked_mul(2), Some(POLY1305_BLOCKSIZE));
         let mut tmp_pad = [0u8; POLY1305_BLOCKSIZE];
         tmp_pad[0..8].copy_from_slice(&ad_len.to_le_bytes());
         tmp_pad[8..16].copy_from_slice(&ct_len.to_le_bytes());
@@ -318,11 +318,13 @@ impl ChaCha20Poly1305 {
         if u64::try_from(ad.len()).map_err(|_| UnknownCryptoError)? > A_MAX {
             return Err(UnknownCryptoError);
         }
-        match plaintext.len().checked_add(POLY1305_OUTSIZE) {
+        let sealedlen = match plaintext.len().checked_add(POLY1305_OUTSIZE) {
             Some(out_min_len) => {
                 if dst_out.len() < out_min_len {
                     return Err(UnknownCryptoError);
                 }
+
+                out_min_len
             }
             None => return Err(UnknownCryptoError),
         };
@@ -339,7 +341,9 @@ impl ChaCha20Poly1305 {
         debug_assert_eq!(streamctx.keystream_remaining(), P_MAX);
 
         let mut p_iter = plaintext.chunks(CHACHA_BLOCKSIZE).peekable();
-        let mut c_iter = dst_out[..plaintext.len()]
+        let mut c_iter = dst_out
+            .get_mut(..plaintext.len())
+            .ok_or(UnknownCryptoError)?
             .chunks_mut(CHACHA_BLOCKSIZE)
             .peekable();
         while let (Some(p_block), Some(c_block)) = (p_iter.next(), c_iter.next()) {
@@ -367,13 +371,21 @@ impl ChaCha20Poly1305 {
             }
         }
 
-        debug_assert_eq!(size_of::<u64>() * 2, POLY1305_BLOCKSIZE);
+        debug_assert_eq!(size_of::<u64>().checked_mul(2), Some(POLY1305_BLOCKSIZE));
         let mut tmp_pad = [0u8; POLY1305_BLOCKSIZE];
-        tmp_pad[0..8].copy_from_slice(&ad_len.to_le_bytes());
-        tmp_pad[8..16].copy_from_slice(&ct_len.to_le_bytes());
+        tmp_pad
+            .get_mut(..8)
+            .ok_or(UnknownCryptoError)?
+            .copy_from_slice(&ad_len.to_le_bytes());
+        tmp_pad
+            .get_mut(8..16)
+            .ok_or(UnknownCryptoError)?
+            .copy_from_slice(&ct_len.to_le_bytes());
         auth_ctx.update(tmp_pad.as_ref())?;
 
-        dst_out[plaintext.len()..(plaintext.len() + POLY1305_OUTSIZE)]
+        dst_out
+            .get_mut(plaintext.len()..sealedlen)
+            .ok_or(UnknownCryptoError)?
             .copy_from_slice(auth_ctx.finalize()?.unprotected_as_ref());
 
         Ok(())
@@ -396,19 +408,25 @@ impl ChaCha20Poly1305 {
         if u64::try_from(ad.len()).map_err(|_| UnknownCryptoError)? > A_MAX {
             return Err(UnknownCryptoError);
         }
-        if ciphertext_with_tag.len() < POLY1305_OUTSIZE {
-            return Err(UnknownCryptoError);
-        }
-        if dst_out.len() < ciphertext_with_tag.len() - POLY1305_OUTSIZE {
+
+        let ctlen = ciphertext_with_tag
+            .len()
+            .checked_sub(POLY1305_OUTSIZE)
+            .ok_or(UnknownCryptoError)?;
+
+        if dst_out.len() < ctlen {
             return Err(UnknownCryptoError);
         }
 
         let mut streamctx = ChaCha20::new(sk, n);
         let mut auth_ctx = Self::poly1305_init(&mut streamctx);
 
-        let ctlen = ciphertext_with_tag.len() - POLY1305_OUTSIZE;
-        Self::process_authentication(&mut auth_ctx, ad, &ciphertext_with_tag[..ctlen])?;
-        let tag = Tag::try_from(&ciphertext_with_tag[ctlen..ctlen + POLY1305_OUTSIZE])?;
+        let ctbytes = ciphertext_with_tag.get(..ctlen).ok_or(UnknownCryptoError)?;
+        let tagbytes = ciphertext_with_tag
+            .get(ctlen..ciphertext_with_tag.len())
+            .ok_or(UnknownCryptoError)?;
+        Self::process_authentication(&mut auth_ctx, ad, ctbytes)?;
+        let tag = Tag::try_from(tagbytes)?;
         if auth_ctx.finalize()? != tag {
             return Err(UnknownCryptoError);
         }
@@ -417,11 +435,14 @@ impl ChaCha20Poly1305 {
         // us to copy entire ciphertext over to dst _BEFORE_ authenticity checks,
         // thus it seems more reliable to keep it equivalent in behavior to open()
         // which doesn't touch the ret-buffer before auth check has passed.
-        dst_out[..ctlen].copy_from_slice(&ciphertext_with_tag[..ctlen]);
+        dst_out
+            .get_mut(..ctlen)
+            .ok_or(UnknownCryptoError)?
+            .copy_from_slice(ctbytes);
 
         debug_assert_eq!(streamctx.position(), ENC_CTR);
         debug_assert_eq!(streamctx.keystream_remaining(), P_MAX);
-        streamctx.xor_keystream_into(&mut dst_out[..ctlen])?;
+        streamctx.xor_keystream_into(dst_out.get_mut(..ctlen).ok_or(UnknownCryptoError)?)?;
 
         Ok(())
     }

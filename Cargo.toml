@@ -61,3 +61,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 name = "migration17to18"
 path = "doc/0.18/migration.rs"
 required-features = ["safe_api"]
+
+[lints.clippy]
+unwrap_used      = "warn"
+expect_used      = "warn"
+panic            = "warn"
+indexing_slicing = "warn"
+arithmetic_side_effects = "warn"
