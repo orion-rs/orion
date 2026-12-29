@@ -74,8 +74,11 @@ impl ByteSerialization {
     /// FIPS-203, Algorithm 5.
     /// d = 1.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
+    // NOTE: allow here on purpose, strict-lint variant has caused LLVM emit NEON `tbl` on aarch64,
+    // which BINSEC (cargo-checkct) does not support at time of writing.
+    #[allow(clippy::indexing_slicing)]
     pub fn encode_1(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in array_chunks::<_, 8>(coefficients).zip(out.iter_mut()) {
+        for (scalar, b) in coefficients.chunks(8).zip(out.iter_mut()) {
             let mut byte: u8 = 0;
             byte |= (scalar[0].0 as u8 & 0x1).overflowing_shl(7 - 7).0;
             byte |= (scalar[1].0 as u8 & 0x1).overflowing_shl(7 - 6).0;
@@ -110,8 +113,11 @@ impl ByteSerialization {
     /// FIPS-203, Algorithm 5.
     /// d = 4.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
+    // NOTE: allow here on purpose, strict-lint variant has caused LLVM emit NEON `tbl` on aarch64,
+    // which BINSEC (cargo-checkct) does not support at time of writing.
+    #[allow(clippy::indexing_slicing)]
     pub fn encode_4(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in array_chunks::<_, 2>(coefficients).zip(out.iter_mut()) {
+        for (scalar, b) in coefficients.chunks(2).zip(out.iter_mut()) {
             let mut byte: u8 = 0;
             byte |= (scalar[0].0 as u8).overflowing_shl(4 * 0).0;
             byte |= (scalar[1].0 as u8).overflowing_shl(4 * 1).0;
@@ -123,8 +129,11 @@ impl ByteSerialization {
     /// FIPS-203, Algorithm 6.
     /// d = 4.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
+    // NOTE: allow here on purpose, strict-lint variant has caused LLVM emit NEON `tbl` on aarch64,
+    // which BINSEC (cargo-checkct) does not support at time of writing.
+    #[allow(clippy::indexing_slicing, clippy::chunks_exact_to_as_chunks)]
     pub fn decode_4(inbytes: &[u8], out: &mut [FieldElement]) {
-        for (b, s) in inbytes.iter().zip(array_chunks_mut::<_, 2>(out)) {
+        for (b, s) in inbytes.iter().zip(out.chunks_exact_mut(2)) {
             s[0].0 = ((b & 0xF) as u16) as u32;
             s[1].0 = ((b >> 4) as u16) as u32;
         }
@@ -181,8 +190,11 @@ impl ByteSerialization {
     /// d = 10.
     /// Encode coeffs, segmenting 10 coeffs into 5 full bytes.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
+    // NOTE: allow here on purpose, strict-lint variant has caused LLVM emit NEON `tbl` on aarch64,
+    // which BINSEC (cargo-checkct) does not support at time of writing.
+    #[allow(clippy::indexing_slicing, clippy::chunks_exact_to_as_chunks)]
     pub fn encode_10(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in array_chunks::<_, 4>(coefficients).zip(array_chunks_mut::<_, 5>(out)) {
+        for (scalar, b) in coefficients.chunks(4).zip(out.chunks_exact_mut(5)) {
             let mut bits: u64 = 0;
             bits |= (scalar[0].0 as u64).overflowing_shl(10 * 0).0;
             bits |= (scalar[1].0 as u64).overflowing_shl(10 * 1).0;

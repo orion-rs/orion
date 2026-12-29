@@ -75,19 +75,22 @@ pub fn mat_mul_vec_transposed<const K: usize>(
 }
 
 /// FIPS-203, Def. 4.5
-pub fn g(c: &[&[u8]]) -> Result<([u8; 32], ZeroizeWrap<[u8; 32]>), UnknownCryptoError> {
+// NOTE: allow here on purpose, strict-lint variant has caused LLVM emit NEON `tbl` on aarch64,
+// which BINSEC (cargo-checkct) does not support at time of writing.
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+pub fn g(c: &[&[u8]]) -> ([u8; 32], ZeroizeWrap<[u8; 32]>) {
     let mut state = Sha3_512::new();
     for input in c.iter() {
-        state.update(input)?;
+        state.update(input).unwrap();
     }
-    let hash = state.finalize()?;
+    let hash = state.finalize().unwrap();
 
     let mut rho = [0u8; 32];
     let mut sigma = zeroize_wrap!([0u8; 32]);
-    rho.copy_from_slice(&hash.data.bytes[0..32]);
-    sigma.copy_from_slice(&hash.data.bytes[32..64]);
+    rho.copy_from_slice(&hash.as_ref()[0..32]);
+    sigma.copy_from_slice(&hash.as_ref()[32..64]);
 
-    Ok((rho, sigma))
+    (rho, sigma)
 }
 
 /// Internal PKE-related function, for generalizing over the three different PKE parameter-sets.
@@ -547,7 +550,7 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         }
 
         // Step 1: (K, r) ← G(m‖H(ek))
-        let (k, r) = g(&[m, self.h_ek.as_ref()])?;
+        let (k, r) = g(&[m, self.h_ek.as_ref()]);
 
         // Step 2: c ← K-PKE.Encrypt(ek, m, r)
         self.encrypt(m, r.as_ref(), c)?;
@@ -630,12 +633,16 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
     /// FIPS-203, Algorithm 15.
     ///
     /// k \in [2, 3, 4]
+    // NOTE: allow here on purpose, strict-lint variant has caused LLVM emit NEON `tbl` on aarch64,
+    // which BINSEC (cargo-checkct) does not support at time of writing.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     fn decrypt(&self, c: &[u8]) -> Result<[u8; 32], UnknownCryptoError> {
         debug_assert_eq!(Pke::K, K);
         debug_assert_eq!(c.len(), Pke::CIPHERTEXT_SIZE);
 
         // Step 1, 2:
-        let (c1, c2) = c.split_at_checked(Pke::C1_SIZE).ok_or(UnknownCryptoError)?;
+        let c1 = &c[..Pke::ENCODE_SIZE_D_U * Pke::K];
+        let c2 = &c[Pke::ENCODE_SIZE_D_U * Pke::K..Pke::CIPHERTEXT_SIZE];
 
         // Step 3:
         let mut u = [RingElement::zero(); K];
@@ -698,7 +705,7 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
         let m = self.decrypt(c)?;
 
         // Step 6:
-        let (mut k, r) = g(&[&m, h])?;
+        let (mut k, r) = g(&[&m, h]);
 
         // Step 7:
         let mut k_bar = zeroize_wrap!([0u8; 32]);
@@ -752,7 +759,7 @@ impl<Pke: PkeParameters> KeyPairInternal<Pke> {
         ek: &mut EncapKey<K, ENCODED_SIZE_EK, Pke>,
         dk: &mut DecapKey<K, ENCODED_SIZE_EK, ENCODED_SIZE_DK, Pke>,
     ) -> Result<(), UnknownCryptoError> {
-        let (rho, sigma) = g(&[d, &[Pke::K as u8]])?;
+        let (rho, sigma) = g(&[d, &[Pke::K as u8]]);
 
         // Steps 3..7
         for (i, v) in ek.mat_a.iter_mut().enumerate().take(Pke::K) {
