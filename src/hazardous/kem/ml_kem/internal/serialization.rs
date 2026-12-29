@@ -40,19 +40,18 @@ fn bits_to_bytes(bits: &[u8], bytes: &mut [u8]) {
     }
 }
 
+#[allow(clippy::chunks_exact_to_as_chunks)]
 /// FIPS-203, Algorithm 4.
 /// Little-endian order.
 ///
 // NOTE(brycx): Old code was per bit, we loop it here to avoid LLVM
 // turning it into vectorized NEON and requiring too many value to symbolically track,
 // to allow BINSEC cargo-checkct to work.
+// This is also why we need the above allow as well.
 pub fn bytes_to_bits(bytes: &[u8], bits: &mut [u8]) {
     debug_assert_eq!(bytes.len(), bits.len() / 8);
 
-    for (by, bi) in bytes
-        .iter()
-        .zip(array_chunks_mut::<_, { u8::BITS as usize }>(bits))
-    {
+    for (by, bi) in bytes.iter().zip(bits.chunks_exact_mut(u8::BITS as usize)) {
         let x = u64::from(*by);
         let bits = (x & 0x01)
             | ((x & 0x02) << 7)
@@ -91,13 +90,16 @@ impl ByteSerialization {
         }
     }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     /// FIPS-203, Algorithm 6.
     /// d = 1.
+    ///
     pub fn decode_1(inbytes: &[u8], out: &mut [FieldElement]) {
         // NOTE(brycx): Old code was per bit, we loop it here to avoid LLVM
         // turning it into vectorized NEON and requiring too many value to symbolically track,
         // to allow BINSEC cargo-checkct to work.
-        for (b, s) in inbytes.iter().zip(array_chunks_mut::<_, 8>(out)) {
+        // This is also why we need the above allow as well.
+        for (b, s) in inbytes.iter().zip(out.chunks_exact_mut(8)) {
             let b = u32::from(*b);
             for (j, fe) in s.iter_mut().enumerate() {
                 fe.0 = (b >> j) & 1;
