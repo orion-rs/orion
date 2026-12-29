@@ -9,4 +9,9 @@ arithmetic-side-effects-allowed = [
     "hazardous::kem::ml_kem::internal::fe::FieldElement",
     "hazardous::kem::ml_kem::internal::re::RingElement",
     "hazardous::kem::ml_kem::internal::re::RingElementNTT",
+    "hazardous::dsa::ml_dsa::internal::fe::FieldElement",
+    "hazardous::dsa::ml_dsa::internal::fe::RingElement",
+    "hazardous::dsa::ml_dsa::internal::fe::RingElementNTT",
+    "hazardous::dsa::ml_dsa::internal::fe::Vector",
+    "hazardous::dsa::ml_dsa::internal::fe::VectorNTT",
 ]

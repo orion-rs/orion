@@ -24,7 +24,6 @@ use cmov::Cmov;
 use core::fmt::Debug;
 use core::marker::PhantomData;
 use core::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
-use core::ops::{Index, IndexMut};
 use subtle::{Choice, ConstantTimeEq, ConstantTimeGreater, ConstantTimeLess};
 
 #[cfg(feature = "zeroize")]
@@ -112,7 +111,10 @@ impl<D: Domain> Mul<FieldElement<D>> for MontFactor {
     type Output = FieldElement<D>;
 
     fn mul(self, rhs: FieldElement<D>) -> Self::Output {
-        FieldElement::<D>(montgomery_reduce(self.0 as u64 * rhs.0 as u64), PhantomData)
+        FieldElement::<D>(
+            montgomery_reduce((self.0 as u64).wrapping_mul(rhs.0 as u64)),
+            PhantomData,
+        )
     }
 }
 
@@ -122,17 +124,21 @@ pub struct MontSquareFactor(pub(crate) u32);
 
 impl MontSquareFactor {
     pub(crate) fn apply(self, rhs: FieldElement<RInv>) -> FieldElement<Standard> {
-        FieldElement::<Standard>::new(montgomery_reduce(self.0 as u64 * rhs.0 as u64))
+        FieldElement::<Standard>::new(montgomery_reduce(
+            (self.0 as u64).wrapping_mul(rhs.0 as u64),
+        ))
     }
 }
 
 const fn mont_factor_tables(spec: &[u32; 256]) -> [MontFactor; 256] {
     let mut mont_spec = [MontFactor::from_spec(0); 256];
-    let mut idx = 0;
-    while idx < 256 {
-        // NOTE(brycx): for or iter not in const
-        mont_spec[idx] = MontFactor::from_spec(spec[idx]);
-        idx += 1;
+    let mut dst: &mut [MontFactor] = &mut mont_spec;
+    let mut src: &[u32] = spec;
+    // NOTE(brycx): for or iter not in const
+    while let ([factor, dst_rest @ ..], [n, src_rest @ ..]) = (dst, src) {
+        *factor = MontFactor::from_spec(*n);
+        dst = dst_rest;
+        src = src_rest;
     }
 
     mont_spec
@@ -163,8 +169,12 @@ impl FieldElement<Standard> {
     #[allow(missing_docs)]
     pub fn power2round<P: MlDsaParameters>(&self) -> (u32, u32) {
         debug_assert!(self.0 < DILITHIUM_Q);
-        let r1 = (self.0.overflowing_add((1 << (P::D - 1)) - 1).0) >> P::D;
-        let r0 = self.0.overflowing_add(DILITHIUM_Q - (r1 << P::D)).0;
+        let r1 = self.0.overflowing_add(const { (1 << (P::D - 1)) - 1 }).0 >> P::D;
+        let r0 = self
+            .0
+            .overflowing_add(DILITHIUM_Q)
+            .0
+            .wrapping_sub(r1 << P::D);
 
         (r1, conditional_sub_u32(r0))
     }
@@ -181,8 +191,8 @@ impl FieldElement<Standard> {
 
         // "For an element w ∈ Z ±  q,‖w‖ = ∣w mod q∣"
         // FIPS-204, p. 6.
-        let range = 2 * bound - 1;
-        !conditional_sub_u32(self.0 + bound - 1).ct_lt(&range)
+        let range = bound.wrapping_mul(2).wrapping_sub(1);
+        !conditional_sub_u32(self.0.wrapping_add(bound).wrapping_sub(1)).ct_lt(&range)
     }
 
     /// FIPS-204, Algorithm 36.
@@ -190,23 +200,28 @@ impl FieldElement<Standard> {
     pub fn decompose<P: MlDsaParameters>(&self) -> (u32, u32) {
         debug_assert!(self.0 < DILITHIUM_Q);
         // 2γ2
-        let two_gamma2 = 2 * P::GAMMA_2;
+        let two_gamma2 = const { 2 * P::GAMMA_2 };
 
-        let mut r1 = (self.0 * P::DECOMPOSE_BARRETT_M) >> P::DECOMPOSE_BARRETT_SHIFT;
-        let mut rem = self.0 - r1 * two_gamma2;
-        debug_assert!((0..2 * two_gamma2).contains(&rem));
+        debug_assert!(self.0.checked_mul(P::DECOMPOSE_BARRETT_M).is_some());
+        let mut r1 = self.0.wrapping_mul(P::DECOMPOSE_BARRETT_M) >> P::DECOMPOSE_BARRETT_SHIFT;
+        let mut rem = self.0.wrapping_sub(r1.wrapping_mul(two_gamma2));
+        debug_assert!((0..const { 4 * P::GAMMA_2 }).contains(&rem));
 
         let rem_sub = rem.wrapping_sub(two_gamma2);
         let c = (rem_sub >> 31) ^ 1;
-        r1 += c;
+        r1 = r1.wrapping_add(c);
         rem.cmovnz(&rem_sub, c as u8);
         debug_assert!((0..two_gamma2).contains(&rem));
-        r1 += (rem.wrapping_sub(P::GAMMA_2 + 1) >> 31) ^ 1;
+        r1 = r1.wrapping_add((rem.wrapping_sub(const { P::GAMMA_2 + 1 }) >> 31) ^ 1);
 
         let wrap = (P::DECOMPOSE_W1_MAX.wrapping_sub(r1) >> 31) as u8;
         r1.cmovnz(&0u32, wrap);
 
-        let r0 = conditional_sub_u32(self.0 + DILITHIUM_Q - r1 * two_gamma2);
+        let r0 = conditional_sub_u32(
+            self.0
+                .wrapping_add(DILITHIUM_Q)
+                .wrapping_sub(r1.wrapping_mul(two_gamma2)),
+        );
 
         (r1, r0)
     }
@@ -231,7 +246,7 @@ impl FieldElement<Standard> {
         let (r1, r0) = self.decompose::<P>();
         let is_positive = !r0.ct_lt(&1) & !r0.ct_gt(&P::GAMMA_2);
         // r1 + 1 mod m with m W1_MAX_VALUE + 1
-        let u = r1 + 1;
+        let u = r1.wrapping_add(1);
         let u = u & !0u32.wrapping_sub(P::W1_MAX_VALUE.wrapping_sub(u) >> 31);
         // r1 - 1 mod m
         let d = r1.wrapping_sub(1);
@@ -248,8 +263,8 @@ impl FieldElement<Standard> {
     #[allow(missing_docs)]
     pub fn bitpack_gamma1_offset<P: MlDsaParameters>(&self) -> u32 {
         debug_assert!(self.0 < DILITHIUM_Q);
-        let t = conditional_sub_u32(P::GAMMA_1 + DILITHIUM_Q - self.0);
-        debug_assert!(t < 2 * P::GAMMA_1); // ||z||infinity norm bound on gamma1
+        let t = conditional_sub_u32(const { P::GAMMA_1 + DILITHIUM_Q }.wrapping_sub(self.0));
+        debug_assert!(t < const { 2 * P::GAMMA_1 }); // ||z||infinity norm bound on gamma1
 
         t
     }
@@ -279,7 +294,8 @@ impl<D: Domain> Add<&Self> for FieldElement<D> {
 
 impl<D: Domain> AddAssign<&Self> for FieldElement<D> {
     fn add_assign(&mut self, rhs: &Self) {
-        self.0 = conditional_sub_u32(self.0 + rhs.0)
+        debug_assert!(self.0 < DILITHIUM_Q && rhs.0 < DILITHIUM_Q);
+        self.0 = conditional_sub_u32(self.0.wrapping_add(rhs.0))
     }
 }
 
@@ -305,7 +321,7 @@ impl Mul for FieldElement<Standard> {
 
     fn mul(self, other: Self) -> Self::Output {
         FieldElement::<RInv>(
-            montgomery_reduce(self.0 as u64 * other.0 as u64),
+            montgomery_reduce((self.0 as u64).wrapping_mul(other.0 as u64)),
             PhantomData,
         )
     }
@@ -315,7 +331,11 @@ impl Neg for FieldElement<Standard> {
     type Output = Self;
 
     fn neg(self) -> Self::Output {
-        Self(conditional_sub_u32(DILITHIUM_Q - self.0), PhantomData)
+        debug_assert!(self.0 < DILITHIUM_Q);
+        Self(
+            conditional_sub_u32(DILITHIUM_Q.wrapping_sub(self.0)),
+            PhantomData,
+        )
     }
 }
 
@@ -368,10 +388,15 @@ impl RingElement {
     pub(crate) fn decompose<P: MlDsaParameters>(&self) -> (Self, Self) {
         let mut w1 = Self::zero();
         let mut w0 = Self::zero();
-        for idx in 0..256 {
-            let (r1, r0) = self[idx].decompose::<P>();
-            w1[idx] = FieldElement::new(r1);
-            w0[idx] = FieldElement::new(r0);
+        for ((coeff, hi), lo) in self
+            .coefficients
+            .iter()
+            .zip(w1.coefficients.iter_mut())
+            .zip(w0.coefficients.iter_mut())
+        {
+            let (r1, r0) = coeff.decompose::<P>();
+            *hi = FieldElement::new(r1);
+            *lo = FieldElement::new(r0);
         }
 
         (w1, w0)
@@ -409,23 +434,6 @@ impl SubAssign<&Self> for RingElement {
     }
 }
 
-impl Index<usize> for RingElement {
-    type Output = FieldElement<Standard>;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        debug_assert!(index <= 255);
-
-        &self.coefficients[index]
-    }
-}
-
-impl IndexMut<usize> for RingElement {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        debug_assert!(index <= 255);
-        &mut self.coefficients[index]
-    }
-}
-
 #[derive(PartialEq, Debug, Clone, Copy)]
 /// Element in T_q.
 pub struct RingElementNTT<D: Domain> {
@@ -452,9 +460,7 @@ impl RingElementNTT<RInv> {
         inverse_ntt(&mut self.coefficients);
 
         RingElement {
-            coefficients: core::array::from_fn(|rinv_elem| {
-                INV_R2.apply(self.coefficients[rinv_elem])
-            }),
+            coefficients: self.coefficients.map(|rinv_elem| INV_R2.apply(rinv_elem)),
         }
     }
 }
@@ -496,12 +502,17 @@ impl Mul for RingElementNTT<Standard> {
     type Output = RingElementNTT<RInv>;
 
     fn mul(self, rhs: Self) -> Self::Output {
-        let mut coefficients = RingElementNTT::<RInv>::zero();
-        for idx in 0..256 {
-            coefficients[idx] = self[idx] * rhs[idx];
+        let mut out = RingElementNTT::<RInv>::zero();
+        for ((o, a), b) in out
+            .coefficients
+            .iter_mut()
+            .zip(self.coefficients.iter())
+            .zip(rhs.coefficients.iter())
+        {
+            *o = *a * *b;
         }
 
-        coefficients
+        out
     }
 }
 
@@ -510,26 +521,10 @@ impl<const N: usize> Mul<&VectorNTT<N, Standard>> for &RingElementNTT<Standard> 
     /// FIPS-204, Algorithm 47.
     fn mul(self, rhs: &VectorNTT<N, Standard>) -> Self::Output {
         let mut out = VectorNTT::<N, RInv>::zero();
-        for i in 0..N {
-            out[i] = *self * rhs[i];
+        for (o, elem) in out.elems.iter_mut().zip(rhs.elems.iter()) {
+            *o = *self * *elem;
         }
         out
-    }
-}
-
-impl<D: Domain> Index<usize> for RingElementNTT<D> {
-    type Output = FieldElement<D>;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        debug_assert!(index <= 255);
-        &self.coefficients[index]
-    }
-}
-
-impl<D: Domain> IndexMut<usize> for RingElementNTT<D> {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        debug_assert!(index <= 255);
-        &mut self.coefficients[index]
     }
 }
 
@@ -571,11 +566,21 @@ impl<const N: usize> Vector<N> {
         let mut t0 = Self::zero();
         let mut t1 = Self::zero();
 
-        for ringelemidx in 0..N {
-            for feelemidx in 0..256 {
-                let (r1, r0) = self[ringelemidx][feelemidx].power2round::<P>();
-                t0[ringelemidx][feelemidx] = FieldElement::new(r0);
-                t1[ringelemidx][feelemidx] = FieldElement::new(r1);
+        for ((src, hi), lo) in self
+            .elems
+            .iter()
+            .zip(t1.elems.iter_mut())
+            .zip(t0.elems.iter_mut())
+        {
+            for ((coeff, h), l) in src
+                .coefficients
+                .iter()
+                .zip(hi.coefficients.iter_mut())
+                .zip(lo.coefficients.iter_mut())
+            {
+                let (r1, r0) = coeff.power2round::<P>();
+                *l = FieldElement::new(r0);
+                *h = FieldElement::new(r1);
             }
         }
 
@@ -623,9 +628,9 @@ impl<const N: usize> Vector<N> {
     pub(crate) fn shift_left_d<P: MlDsaParameters>(&self) -> Self {
         let mut ret = Self::zero();
         for (src_re, out) in self.elems.iter().zip(ret.elems.iter_mut()) {
-            for i in 0..P::N {
-                debug_assert!(src_re[i].0 < 1 << (23 - P::D));
-                out[i] = FieldElement::new(src_re[i].0 << P::D);
+            for (src_fe, out_fe) in src_re.coefficients.iter().zip(out.coefficients.iter_mut()) {
+                debug_assert!(src_fe.0 < const { 1 << (23 - P::D) });
+                *out_fe = FieldElement::new(src_fe.0 << P::D);
             }
         }
 
@@ -672,32 +677,14 @@ impl<const N: usize> SubAssign<&Self> for Vector<N> {
 impl<const N: usize> Neg for Vector<N> {
     type Output = Vector<N>;
 
-    fn neg(self) -> Self::Output {
-        let mut ret = Vector::<N>::zero();
-        for idx in 0..N {
-            for c in 0..256 {
-                ret[idx][c] = -self[idx][c];
+    fn neg(mut self) -> Self::Output {
+        for elem in self.elems.iter_mut() {
+            for coeff in elem.coefficients.iter_mut() {
+                *coeff = -*coeff;
             }
         }
 
-        ret
-    }
-}
-
-impl<const N: usize> Index<usize> for Vector<N> {
-    type Output = RingElement;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        debug_assert!(index < N);
-
-        &self.elems[index]
-    }
-}
-
-impl<const N: usize> IndexMut<usize> for Vector<N> {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        debug_assert!(index <= N);
-        &mut self.elems[index]
+        self
     }
 }
 
@@ -748,22 +735,6 @@ impl<const N: usize, D: Domain> SubAssign<&Self> for VectorNTT<N, D> {
     }
 }
 
-impl<const N: usize, D: Domain> Index<usize> for VectorNTT<N, D> {
-    type Output = RingElementNTT<D>;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        debug_assert!(index < N);
-        &self.elems[index]
-    }
-}
-
-impl<const N: usize, D: Domain> IndexMut<usize> for VectorNTT<N, D> {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        debug_assert!(index < N);
-        &mut self.elems[index]
-    }
-}
-
 #[derive(Clone, PartialEq)]
 /// Hint used during signing/verification. Values are only ever [0, 1].
 pub struct Hint<const K: usize> {
@@ -801,10 +772,14 @@ impl<const K: usize> Hint<K> {
     /// FIPS-204, Algorithm 39, component-wise.
     pub fn make<P: MlDsaParameters>(z: &Vector<K>, r: &Vector<K>) -> Self {
         let mut out = Self::zero();
-        for i in 0..K {
-            for j in 0..256 {
-                out.bits[i][j] = r[i][j].make_hint::<P>(&z[i][j]).unwrap_u8();
-                debug_assert!(out.bits[i][j] == 0 || out.bits[i][j] == 1);
+        for ((bits, z_re), r_re) in out.bits.iter_mut().zip(z.elems.iter()).zip(r.elems.iter()) {
+            for ((bit, z_fe), r_fe) in bits
+                .iter_mut()
+                .zip(z_re.coefficients.iter())
+                .zip(r_re.coefficients.iter())
+            {
+                *bit = r_fe.make_hint::<P>(z_fe).unwrap_u8();
+                debug_assert!(*bit == 0 || *bit == 1);
             }
         }
         out
@@ -817,57 +792,69 @@ impl<const K: usize> Hint<K> {
         let mut n = 0u32;
         for poly in self.bits.iter() {
             for &b in poly.iter() {
-                n += b as u32;
+                n = n.wrapping_add(b as u32);
             }
         }
         n
     }
 
-    pub fn hint_bitpack<P: MlDsaParameters>(&self, out: &mut [u8]) {
-        debug_assert_eq!(out.len(), P::OMEGA as usize + K);
+    pub fn hint_bitpack<P: MlDsaParameters>(
+        &self,
+        out: &mut [u8],
+    ) -> Result<(), UnknownCryptoError> {
+        debug_assert_eq!(out.len(), const { P::OMEGA as usize + K });
         // CORRECTNESS/SECURITY: This method is used during signature encoding
         // and assumes the rejection sampling has finished before this routine is run.
         debug_assert!(self.weight() as usize <= P::OMEGA as usize);
 
-        let mut index = 0usize;
+        let (positions, ends) = out
+            .split_at_mut_checked(P::OMEGA as usize)
+            .ok_or(UnknownCryptoError)?;
+        let mut positions = positions.iter_mut();
+        let mut index = 0u8;
 
-        for i in 0..K {
-            for (j, bit) in self.bits[i].iter().enumerate() {
+        for (poly, end) in self.bits.iter().zip(ends.iter_mut()) {
+            for (bit, j) in poly.iter().zip(0u8..=u8::MAX) {
                 if bit != &0 {
-                    out[index] = j as u8;
-                    index += 1;
+                    *positions.next().ok_or(UnknownCryptoError)? = j;
+                    index = index.wrapping_add(1);
                 }
             }
 
-            out[P::OMEGA as usize + i] = index as u8;
+            *end = index;
         }
+
+        Ok(())
     }
 
     pub fn hint_bitunpack<P: MlDsaParameters>(bytes: &[u8]) -> Result<Self, UnknownCryptoError> {
-        debug_assert_eq!(bytes.len(), P::OMEGA as usize + K);
+        debug_assert_eq!(bytes.len(), const { P::OMEGA as usize + K });
 
         let mut hint = Self::zero();
         let mut index = 0usize;
 
-        for i in 0..K {
-            let end = bytes[P::OMEGA as usize + i] as usize;
+        let (positions, ends) = bytes
+            .split_at_checked(P::OMEGA as usize)
+            .ok_or(UnknownCryptoError)?;
 
-            if end < index || end > P::OMEGA as usize {
+        for (poly, end) in hint.bits.iter_mut().zip(ends.iter()) {
+            let end = usize::from(*end);
+            let poly_positions = positions.get(index..end).ok_or(UnknownCryptoError)?;
+
+            if !poly_positions.is_sorted_by(|a, b| a < b) {
                 return Err(UnknownCryptoError);
             }
 
-            let first = index;
-            while index < end {
-                if index > first && bytes[index - 1] >= bytes[index] {
-                    return Err(UnknownCryptoError);
-                }
-
-                hint.bits[i][bytes[index] as usize] = 1;
-                index += 1;
+            for position in poly_positions {
+                *poly
+                    .get_mut(usize::from(*position))
+                    .ok_or(UnknownCryptoError)? = 1;
             }
+            index = end;
         }
 
-        if bytes[index..P::OMEGA as usize].iter().any(|x| x != &0) {
+        let unused = positions.get(index..).ok_or(UnknownCryptoError)?;
+        if unused.iter().any(|x| x != &0) {
             return Err(UnknownCryptoError);
         }
 
@@ -875,6 +862,8 @@ impl<const K: usize> Hint<K> {
     }
 
     #[cfg(all(test, feature = "safe_api"))]
+    // NOTE: Only used for testing
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub(crate) fn random_hint<P: MlDsaParameters>() -> Self {
         use rand::{prelude::*, rng};
         let mut rng = rng();
@@ -907,9 +896,19 @@ impl<const K: usize> Vector<K> {
     /// FIPS-204, Algorithm 40 (component-wise).
     pub fn use_hint<P: MlDsaParameters>(&self, hint: &Hint<K>) -> Self {
         let mut out = Self::zero();
-        for i in 0..K {
-            for j in 0..256 {
-                out[i][j] = FieldElement::new(self[i][j].use_hint::<P>(hint.bits[i][j] as u32));
+        for ((out_re, self_re), bits) in out
+            .elems
+            .iter_mut()
+            .zip(self.elems.iter())
+            .zip(hint.bits.iter())
+        {
+            for ((o, fe), bit) in out_re
+                .coefficients
+                .iter_mut()
+                .zip(self_re.coefficients.iter())
+                .zip(bits.iter())
+            {
+                *o = FieldElement::new(fe.use_hint::<P>(u32::from(*bit)));
             }
         }
         out
@@ -976,49 +975,38 @@ pub(crate) const NEG_ZETA_ALL_SPEC: [u32; 256] = [
 
 // FIPS-204, Algorithm 41.
 pub fn to_ntt(coefficients: &mut [FieldElement<Standard>; 256]) {
-    let mut m = 0;
-    let mut len = 128;
+    // Zeta index 1..=255, where the layers use 1, 2, 4, .., 128 zetas.
+    let mut zetas = ZETA_ALL_MONT.iter().skip(1);
 
-    while len >= 1 {
-        let mut start = 0;
-        while start < 256 {
-            m += 1;
-            let z = ZETA_ALL_MONT[m];
-
-            let (lo, hi) = coefficients[start..start + 2 * len].split_at_mut(len);
+    for len in [128, 64, 32, 16, 8, 4, 2, 1] {
+        for (block, z) in coefficients.chunks_exact_mut(len << 1).zip(zetas.by_ref()) {
+            let (lo, hi) = block.split_at_mut(len);
             for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
                 let t = z.mul(*b);
                 *b = *a - &t;
                 *a += &t;
             }
-            start += 2 * len;
         }
-        len >>= 1; // Same as division by 2
     }
+    debug_assert_eq!(zetas.len(), 0);
 }
 
 // FIPS-204, Algorithm 41.
 pub fn inverse_ntt<D: Domain>(coefficients: &mut [FieldElement<D>; 256]) {
-    let mut len = 1;
-    let mut m = 256;
+    // Zeta index 255..=1, where the layers use 128, 64, .., 1 zetas.
+    let mut zetas = NEG_ZETA_ALL_MONT.iter().skip(1).rev();
 
-    while len < 256 {
-        let mut start = 0;
-        while start < 256 {
-            m -= 1;
-            let z = NEG_ZETA_ALL_MONT[m];
-
-            let (lo, hi) = coefficients[start..start + 2 * len].split_at_mut(len);
+    for len in [1, 2, 4, 8, 16, 32, 64, 128] {
+        for (block, z) in coefficients.chunks_exact_mut(len << 1).zip(zetas.by_ref()) {
+            let (lo, hi) = block.split_at_mut(len);
             for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
                 let t = *a;
                 *a = t + b;
-                *b = z * (t - b);
+                *b = *z * (t - b);
             }
-
-            start += 2 * len;
         }
-        len *= 2;
     }
+    debug_assert_eq!(zetas.len(), 0);
 }
 
 #[cfg(test)]
@@ -1035,17 +1023,17 @@ mod test_hint {
             let mut buf87 = vec![0u8; MlDsa87::OMEGA as usize + MlDsa87::DIM_K];
 
             let random_hint = Hint::<{ MlDsa44::DIM_K }>::random_hint::<MlDsa44>();
-            random_hint.hint_bitpack::<MlDsa44>(&mut buf44);
+            random_hint.hint_bitpack::<MlDsa44>(&mut buf44).unwrap();
             let roundtrip = Hint::<{ MlDsa44::DIM_K }>::hint_bitunpack::<MlDsa44>(&buf44).unwrap();
             assert_eq!(random_hint, roundtrip);
 
             let random_hint = Hint::<{ MlDsa65::DIM_K }>::random_hint::<MlDsa65>();
-            random_hint.hint_bitpack::<MlDsa65>(&mut buf65);
+            random_hint.hint_bitpack::<MlDsa65>(&mut buf65).unwrap();
             let roundtrip = Hint::<{ MlDsa65::DIM_K }>::hint_bitunpack::<MlDsa65>(&buf65).unwrap();
             assert_eq!(random_hint, roundtrip);
 
             let random_hint = Hint::<{ MlDsa87::DIM_K }>::random_hint::<MlDsa87>();
-            random_hint.hint_bitpack::<MlDsa87>(&mut buf87);
+            random_hint.hint_bitpack::<MlDsa87>(&mut buf87).unwrap();
             let roundtrip = Hint::<{ MlDsa87::DIM_K }>::hint_bitunpack::<MlDsa87>(&buf87).unwrap();
             assert_eq!(random_hint, roundtrip);
         }
