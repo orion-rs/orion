@@ -107,6 +107,28 @@ pub(crate) fn pad_buffer(
     Ok(zeroes.len())
 }
 
+/// TODO: Test!
+pub(crate) fn drain_buffer<'a>(
+    buffer: &[u8],
+    drained: &mut usize,
+    dst: &'a mut [u8],
+) -> Result<&'a mut [u8], errors::UnknownCryptoError> {
+    let available = buffer.get(*drained..).ok_or(errors::UnknownCryptoError)?;
+    let want = core::cmp::min(available.len(), dst.len());
+    let (available, _) = available
+        .split_at_checked(want)
+        .ok_or(errors::UnknownCryptoError)?;
+    let (dst, rest) = dst
+        .split_at_mut_checked(want)
+        .ok_or(errors::UnknownCryptoError)?;
+
+    dst.copy_from_slice(available);
+    *drained = drained.wrapping_add(want);
+    debug_assert!(*drained <= buffer.len());
+
+    Ok(rest)
+}
+
 pub(crate) mod endianness;
 pub(crate) mod u32x4;
 pub(crate) mod u64x4;
