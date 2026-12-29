@@ -50,9 +50,6 @@
 //!   indicate a dropped or reordered message within the stream.
 //! - More than `2^32-3 * 64` bytes of data are processed when sealing/opening a single chunk.
 //! - [`ABYTES`] + `plaintext.len()` overflows when encrypting.
-//!
-//! # Panics:
-//! A panic will occur if:
 //! - 64 + (`ciphertext.len()` - [`ABYTES`]) overflows [`u64::MAX`] when decrypting.
 //!
 //! # Security:
