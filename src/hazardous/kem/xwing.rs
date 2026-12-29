@@ -273,12 +273,12 @@ impl EncapsulationKey {
     ) -> Result<(SharedSecret, Ciphertext), UnknownCryptoError> {
         let pk_m = &self.data.bytes[..mlkem768::EK_SIZE];
         let pk_x = &self.data.bytes[mlkem768::EK_SIZE..];
-        let ek_x = x25519::PrivateKey::try_from(&eseed.unprotected_as_ref()[32..64])?;
+        let ek_x = x25519::PrivateKey::try_from(&eseed.data.bytes[32..64])?;
         let ct_x = x25519::PublicKey::try_from(&ek_x)?;
         let ss_x = x25519::key_agreement(&ek_x, &x25519::PublicKey::try_from(pk_x)?)?;
         let mlkem768_encapkey = mlkem768::EncapsulationKey::try_from(pk_m)?;
 
-        let mlkem_m = ExplicitRandom::try_from(&eseed.unprotected_as_ref()[..32])?;
+        let mlkem_m = ExplicitRandom::try_from(&eseed.data.bytes[..32])?;
         let (ss_m, ct_m) = mlkem768_encapkey.encap_deterministic(&mlkem_m)?;
         let ss = combiner(
             ss_m.unprotected_as_ref(),
@@ -308,6 +308,7 @@ impl DecapsulationKey {
         shake.absorb(self.data.as_ref())?;
         shake.squeeze(expanded.as_mut())?;
 
+        let expanded: &[u8; 96] = &expanded;
         let seed_m = mlkem768::Seed::try_from(&expanded[..64])?;
         let kp_m = mlkem768::KeyPair::new(seed_m)?;
         let sk_x = x25519::PrivateKey::try_from(&expanded[64..96])?;
@@ -333,8 +334,8 @@ impl DecapsulationKey {
     /// Perform decapsulation of a [`Ciphertext`].
     pub fn decap(&self, c: &Ciphertext) -> Result<SharedSecret, UnknownCryptoError> {
         let kp = self.expand_into_keypair()?;
-        let ct_m = &c.as_ref()[..mlkem768::CIPHERTEXT_SIZE];
-        let ct_x = &c.as_ref()[mlkem768::CIPHERTEXT_SIZE..];
+        let ct_m = &c.data.bytes[..mlkem768::CIPHERTEXT_SIZE];
+        let ct_x = &c.data.bytes[mlkem768::CIPHERTEXT_SIZE..];
 
         let ss_m = kp.kp_m.decap(&mlkem768::Ciphertext::try_from(ct_m)?)?;
         let ss_x = x25519::key_agreement(&kp.sk_x, &x25519::PublicKey::try_from(ct_x)?)?;
@@ -393,8 +394,8 @@ impl KeyPair {
     #[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
     /// Perform decapsulation of a [`Ciphertext`], using internally cached [`EncapsulationKey`].
     pub fn decap(&self, c: &Ciphertext) -> Result<SharedSecret, UnknownCryptoError> {
-        let ct_m = &c.as_ref()[..mlkem768::CIPHERTEXT_SIZE];
-        let ct_x = &c.as_ref()[mlkem768::CIPHERTEXT_SIZE..];
+        let ct_m = &c.data.bytes[..mlkem768::CIPHERTEXT_SIZE];
+        let ct_x = &c.data.bytes[mlkem768::CIPHERTEXT_SIZE..];
 
         let ss_m = self.kp_m.decap(&mlkem768::Ciphertext::try_from(ct_m)?)?;
         let ss_x = x25519::key_agreement(&self.sk_x, &x25519::PublicKey::try_from(ct_x)?)?;
