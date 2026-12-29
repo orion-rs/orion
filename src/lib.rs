@@ -74,7 +74,6 @@
     overflowing_literals
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
-
 // NOTE: we allow these during testing
 #![cfg_attr(
     test,
