@@ -3,6 +3,7 @@
 **Date:** TBD.
 
 **Changelog:**
+- Bump MSRV to `1.88.0`
 - Apply strict clippy lints (CI denies on warnings, so effectively they have aal been treated as `error`):
 	- `unwrap_used = "warn"`
 	- `expect_used = "warn"`
