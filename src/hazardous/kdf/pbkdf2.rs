@@ -89,7 +89,7 @@ where
     hmac._update(&index.to_be_bytes())?;
     hmac._finalize(u_step)?;
     debug_assert!(block_len <= u_step.len());
-    dk_block.copy_from_slice(&u_step[..block_len]);
+    dk_block.copy_from_slice(u_step.get(..block_len).ok_or(UnknownCryptoError)?);
 
     if iterations > 1 {
         for _ in 1..iterations {

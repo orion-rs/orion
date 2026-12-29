@@ -44,6 +44,20 @@ pub(crate) fn xor_slices(src: &[u8], dst: &mut [u8]) {
     }
 }
 
+#[inline(always)]
+/// Just shorthand utility function to reduce boilerplate where used.
+pub(crate) fn array_chunks<T, const N: usize>(src: &[T]) -> impl Iterator<Item = &[T; N]> {
+    src.as_chunks::<N>().0.iter()
+}
+
+#[inline(always)]
+/// Just shorthand utility function to reduce boilerplate where used.
+pub(crate) fn array_chunks_mut<T, const N: usize>(
+    dst: &mut [T],
+) -> impl Iterator<Item = &mut [T; N]> {
+    dst.as_chunks_mut::<N>().0.iter_mut()
+}
+
 /// Append as much of `src` as possible to `buffer`, of which the first `filled` bytes are in use.
 ///
 /// Fill `buffer` with bytes from source, where the first `filled` bytes of `buffer` are assumed pre-filled

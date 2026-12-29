@@ -112,11 +112,14 @@
 //! [`MAX_PARALLELISM_P`]: crate::hazardous::kdf::argon2::MAX_PARALLELISM_P
 
 use core::marker::PhantomData;
+#[cfg(feature = "safe_api")]
+use core::str::FromStr;
 
 use crate::errors::UnknownCryptoError;
 use crate::hazardous::hash::blake2::blake2b::{BLAKE2B_MAX_OUTSIZE, Blake2b};
 #[cfg(feature = "safe_api")]
 use crate::hazardous::kdf::argon2::phc::Argon2Phc;
+use crate::util::array_chunks_mut;
 use crate::util::endianness::{load_u64_into_le, store_u64_into_le};
 #[cfg(feature = "zeroize")]
 use zeroize::Zeroize;
@@ -270,7 +273,16 @@ impl TryFrom<&str> for PasswordHash {
     type Error = UnknownCryptoError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Ok(Self::from_data(Argon2Phc::try_from(value)?))
+        Ok(Self::from_data(Argon2Phc::from_str(value)?))
+    }
+}
+
+#[cfg(feature = "safe_api")]
+impl FromStr for PasswordHash {
+    type Err = UnknownCryptoError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from_data(Argon2Phc::from_str(value)?))
     }
 }
 
@@ -449,84 +461,94 @@ fn extended_hash(input: &[u8], dst: &mut [u8]) -> Result<(), UnknownCryptoError>
         ctx.update(input)?;
 
         let mut tmp = ctx.finalize()?;
-        dst[..BLAKE2B_MAX_OUTSIZE].copy_from_slice(tmp.as_ref());
+        // Only the first half of each digest is used, except for the last one.
+        let mut remaining = dst;
+        loop {
+            let (half, rest) = remaining
+                .split_first_chunk_mut::<{ BLAKE2B_MAX_OUTSIZE / 2 }>()
+                .ok_or(UnknownCryptoError)?;
+            *half = *tmp.as_ref().first_chunk().ok_or(UnknownCryptoError)?;
+            remaining = rest;
 
-        let mut pos = BLAKE2B_MAX_OUTSIZE / 2;
-        let mut toproduce = dst.len() - BLAKE2B_MAX_OUTSIZE / 2;
+            if remaining.len() <= BLAKE2B_MAX_OUTSIZE {
+                break;
+            }
 
-        while toproduce > BLAKE2B_MAX_OUTSIZE {
             ctx.reset()?;
             ctx.update(tmp.as_ref())?;
             tmp = ctx.finalize()?;
-
-            dst[pos..(pos + BLAKE2B_MAX_OUTSIZE)].copy_from_slice(tmp.as_ref());
-            pos += BLAKE2B_MAX_OUTSIZE / 2;
-            toproduce -= BLAKE2B_MAX_OUTSIZE / 2;
         }
 
-        ctx = Blake2b::new(toproduce)?;
+        ctx = Blake2b::new(remaining.len())?;
         ctx.update(tmp.as_ref())?;
-        tmp = ctx.finalize()?;
-        dst[pos..outlen as usize].copy_from_slice(&tmp.as_ref()[..toproduce]);
+        remaining.copy_from_slice(ctx.finalize()?.as_ref());
     }
 
     Ok(())
 }
 
-#[rustfmt::skip]
+/// Apply the permutation P to every row.
+macro_rules! permute_rows {
+    ($w:ident, $($i:literal)+) => {$(
+        let mut row = [
+            $w[$i],                 $w[const { $i +   1 }],
+            $w[const { $i +  16 }], $w[const { $i +  17 }],
+            $w[const { $i +  32 }], $w[const { $i +  33 }],
+            $w[const { $i +  48 }], $w[const { $i +  49 }],
+            $w[const { $i +  64 }], $w[const { $i +  65 }],
+            $w[const { $i +  80 }], $w[const { $i +  81 }],
+            $w[const { $i +  96 }], $w[const { $i +  97 }],
+            $w[const { $i + 112 }], $w[const { $i + 113 }],
+        ];
+
+        permute(&mut row);
+
+        [
+            $w[$i],                 $w[const { $i +   1 }],
+            $w[const { $i +  16 }], $w[const { $i +  17 }],
+            $w[const { $i +  32 }], $w[const { $i +  33 }],
+            $w[const { $i +  48 }], $w[const { $i +  49 }],
+            $w[const { $i +  64 }], $w[const { $i +  65 }],
+            $w[const { $i +  80 }], $w[const { $i +  81 }],
+            $w[const { $i +  96 }], $w[const { $i +  97 }],
+            $w[const { $i + 112 }], $w[const { $i + 113 }],
+        ] = row;
+    )+};
+}
+
+#[inline(always)]
+fn permute(v: &mut [u64; 16]) {
+    let [
+        v0,
+        v1,
+        v2,
+        v3,
+        v4,
+        v5,
+        v6,
+        v7,
+        v8,
+        v9,
+        v10,
+        v11,
+        v12,
+        v13,
+        v14,
+        v15,
+    ] = v;
+    permutation_p(
+        v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
+    );
+}
+
 fn fill_block(w: &mut [u64; 128]) {
+    // Operate on columns.
+    for column in array_chunks_mut(w) {
+        permute(column);
+    }
 
-	let mut v0:  u64; let mut v1:  u64; let mut v2:  u64; let mut v3:  u64;
-	let mut v4:  u64; let mut v5:  u64; let mut v6:  u64; let mut v7:  u64;
-	let mut v8:  u64; let mut v9:  u64; let mut v10: u64; let mut v11: u64;
-	let mut v12: u64; let mut v13: u64; let mut v14: u64; let mut v15: u64;
-
-	let mut idx = 0;
-
-	// Operate on columns.
-	while idx < 128 {
-		v0  = w[idx      ]; v1  = w[idx +  1]; v2  = w[idx +  2]; v3  = w[idx +  3];
-		v4  = w[idx +   4]; v5  = w[idx +  5]; v6  = w[idx +  6]; v7  = w[idx +  7];
-		v8  = w[idx +   8]; v9  = w[idx +  9]; v10 = w[idx + 10]; v11 = w[idx + 11];
-		v12 = w[idx +  12]; v13 = w[idx + 13]; v14 = w[idx + 14]; v15 = w[idx + 15];
-
-		permutation_p(
-			&mut v0,  &mut v1,  &mut v2,  &mut v3,
-			&mut v4,  &mut v5,  &mut v6,  &mut v7,
-			&mut v8,  &mut v9,  &mut v10, &mut v11,
-			&mut v12, &mut v13, &mut v14, &mut v15
-		);
-
-		w[idx     ] =  v0; w[idx +  1] =  v1; w[idx +  2] =  v2; w[idx +  3] =  v3;
-		w[idx +  4] =  v4; w[idx +  5] =  v5; w[idx +  6] =  v6; w[idx +  7] =  v7;
-		w[idx +  8] =  v8; w[idx +  9] =  v9; w[idx + 10] = v10; w[idx + 11] = v11;
-		w[idx + 12] = v12; w[idx + 13] = v13; w[idx + 14] = v14; w[idx + 15] = v15;
-
-		idx += 16;
-	}
-
-	idx = 0;
-	// Operate on rows.
-	while idx < 16 {
-		v0  = w[idx     ]; v1  = w[idx +  1]; v2  = w[idx +  16]; v3  = w[idx +  17];
-		v4  = w[idx + 32]; v5  = w[idx + 33]; v6  = w[idx +  48]; v7  = w[idx +  49];
-		v8  = w[idx + 64]; v9  = w[idx + 65]; v10 = w[idx +  80]; v11 = w[idx +  81];
-		v12 = w[idx + 96]; v13 = w[idx + 97]; v14 = w[idx + 112]; v15 = w[idx + 113];
-
-		permutation_p(
-			&mut v0,  &mut v1,  &mut v2,  &mut v3,
-			&mut v4,  &mut v5,  &mut v6,  &mut v7,
-			&mut v8,  &mut v9,  &mut v10, &mut v11,
-			&mut v12, &mut v13, &mut v14, &mut v15
-		);
-
-		w[idx     ] =  v0; w[idx +  1] =  v1; w[idx +  16] =  v2; w[idx +  17] =  v3;
-		w[idx + 32] =  v4; w[idx + 33] =  v5; w[idx +  48] =  v6; w[idx +  49] =  v7;
-		w[idx + 64] =  v8; w[idx + 65] =  v9; w[idx +  80] = v10; w[idx +  81] = v11;
-		w[idx + 96] = v12; w[idx + 97] = v13; w[idx + 112] = v14; w[idx + 113] = v15;
-
-		idx += 2;
-	}
+    // Operate on rows.
+    permute_rows!(w, 0 2 4 6 8 10 12 14);
 }
 
 /// Data-independent indexing.
@@ -565,7 +587,8 @@ impl Gidx {
     }
 
     fn next_addresses(&mut self, tmp_block: &mut [u64; 128]) {
-        self.block[6] += 1;
+        // NOTE: The amount of address blocks is bounded by the u32 segment length.
+        self.block[6] = self.block[6].wrapping_add(1);
         // G-two operation
         tmp_block.copy_from_slice(&self.block);
         fill_block(tmp_block);
@@ -577,15 +600,22 @@ impl Gidx {
     }
 
     /// Get J1/J2 indice-pair.
-    fn get_next_j1j2(&mut self, tmp_block: &mut [u64; 128]) -> (u64, u64) {
-        let j1: u64 = self.addresses[self.offset as usize] & 0xFFFF_FFFFu64;
-        let j2: u64 = self.addresses[self.offset as usize] >> 32;
-        self.offset = (self.offset + 1) % 128; // Wrap-around on block length.
+    fn get_next_j1j2(
+        &mut self,
+        tmp_block: &mut [u64; 128],
+    ) -> Result<(u64, u64), UnknownCryptoError> {
+        let address = self
+            .addresses
+            .get(self.offset as usize)
+            .ok_or(UnknownCryptoError)?;
+        let j1: u64 = address & 0xFFFF_FFFFu64;
+        let j2: u64 = address >> 32;
+        self.offset = self.offset.wrapping_add(1) % 128; // Wrap-around on block length.
         if self.offset == 0 {
             self.next_addresses(tmp_block);
         }
 
-        (j1, j2)
+        Ok((j1, j2))
     }
 }
 
@@ -604,42 +634,59 @@ fn reference_idx(
     segment_n: u32,
     segment_idx: u32,
     segment_length: u32,
-) -> (u32, u32) {
+) -> Result<(u32, u32), UnknownCryptoError> {
+    debug_assert!(pass_n > 0 || segment_n > 0 || segment_idx >= 2);
+    debug_assert!(segment_idx < segment_length && segment_length <= lane_len / 4);
+
     let ref_start_lane = if pass_n == 0 && segment_n == 0 {
         lane
     } else {
-        (j2 % lanes as u64) as u32
+        j2.checked_rem(u64::from(lanes)).ok_or(UnknownCryptoError)? as u32
     };
 
     let is_same_lane = ref_start_lane == lane;
     let ref_start_pos: u64 = if pass_n == 0 {
         if segment_n == 0 {
-            u64::from(segment_idx) - 1
+            u64::from(segment_idx).wrapping_sub(1)
         } else if is_same_lane {
-            u64::from(segment_n) * u64::from(segment_length) + u64::from(segment_idx) - 1
+            u64::from(segment_n)
+                .wrapping_mul(u64::from(segment_length))
+                .wrapping_add(u64::from(segment_idx))
+                .wrapping_sub(1)
         } else {
-            u64::from(segment_n) * u64::from(segment_length) - u64::from(segment_idx == 0)
+            u64::from(segment_n)
+                .wrapping_mul(u64::from(segment_length))
+                .wrapping_sub(u64::from(segment_idx == 0))
         }
     } else if is_same_lane {
-        u64::from(lane_len) - u64::from(segment_length) + u64::from(segment_idx) - 1
+        u64::from(lane_len)
+            .wrapping_sub(u64::from(segment_length))
+            .wrapping_add(u64::from(segment_idx))
+            .wrapping_sub(1)
     } else {
-        u64::from(lane_len) - u64::from(segment_length) - u64::from(segment_idx == 0)
+        u64::from(lane_len)
+            .wrapping_sub(u64::from(segment_length))
+            .wrapping_sub(u64::from(segment_idx == 0))
     };
+    debug_assert!((1..u64::from(lane_len)).contains(&ref_start_pos));
+    debug_assert!(j1 <= u64::from(u32::MAX));
 
-    let mut ref_pos: u64 = (j1 * j1) >> 32;
-    ref_pos = (ref_start_pos * ref_pos) >> 32;
-    ref_pos = (ref_start_pos - 1) - ref_pos;
+    let mut ref_pos: u64 = j1.wrapping_mul(j1) >> 32;
+    ref_pos = ref_start_pos.wrapping_mul(ref_pos) >> 32;
+    ref_pos = ref_start_pos.wrapping_sub(1).wrapping_sub(ref_pos);
 
-    let start_pos: u32 = if pass_n == 0 || segment_n == SEGMENTS_PER_LANE as u32 - 1 {
+    let start_pos: u32 = if pass_n == 0 || segment_n == const { SEGMENTS_PER_LANE as u32 - 1 } {
         0
     } else {
-        (segment_n + 1) * segment_length
+        segment_n.wrapping_add(1).wrapping_mul(segment_length)
     };
 
-    (
-        ref_start_lane,
-        ((start_pos as u64 + ref_pos) % lane_len as u64) as u32,
-    )
+    let ref_idx = u64::from(start_pos)
+        .wrapping_add(ref_pos)
+        .checked_rem(u64::from(lane_len))
+        .ok_or(UnknownCryptoError)?;
+
+    Ok((ref_start_lane, ref_idx as u32))
 }
 
 /// Determine based on variant and pass+segment if data-independent addressing should
@@ -825,9 +872,15 @@ impl<V: sealed::Variant> Argon2<V, Sequential> {
         let version = ARGON2_VERSION_19;
         validate_parameters(version, password, salt, secret, ad, dst_out)?;
 
-        let four_lanes = 4 * cost.parallelism;
-        let n_blocks = (cost.memory / four_lanes) * four_lanes;
-        let lane_len = n_blocks / cost.parallelism;
+        let four_lanes = cost.parallelism.checked_mul(4).ok_or(UnknownCryptoError)?;
+        let n_blocks = cost
+            .memory
+            .checked_div(four_lanes)
+            .and_then(|segment_len| segment_len.checked_mul(four_lanes))
+            .ok_or(UnknownCryptoError)?;
+        let lane_len = n_blocks
+            .checked_div(cost.parallelism)
+            .ok_or(UnknownCryptoError)?;
         // segment_lengt := lane_length / 4
         let segment_length = lane_len >> 2;
 
@@ -847,19 +900,32 @@ impl<V: sealed::Variant> Argon2<V, Sequential> {
         )?;
         let mut tmp = [0u8; 1024];
 
-        for lane in 0..cost.parallelism {
-            debug_assert_eq!(h0.len(), ((size_of::<u32>() * 2) + BLAKE2B_MAX_OUTSIZE));
-            h0[BLAKE2B_MAX_OUTSIZE..(BLAKE2B_MAX_OUTSIZE + size_of::<u32>())]
-                .copy_from_slice(&0u32.to_le_bytes()); // Block 0.
-            h0[BLAKE2B_MAX_OUTSIZE + size_of::<u32>()..].copy_from_slice(&lane.to_le_bytes()); // Lane
+        debug_assert!(segment_length >= 2); // NOTE: Should be implicitly guaranteed by validated [`CostParam`]
+        if lane_len == 0 {
+            return Err(UnknownCryptoError);
+        }
+
+        for (lane, lane_blocks) in
+            (0..cost.parallelism).zip(blocks.chunks_exact_mut(lane_len as usize))
+        {
+            // H0 || block u32 || lane u32
+            const BLOCK_POS: usize = BLAKE2B_MAX_OUTSIZE;
+            const LANE_POS: usize = BLOCK_POS + size_of::<u32>();
+            const { assert!(LANE_POS + size_of::<u32>() == 72) };
+
+            let [block_0, block_1, ..] = lane_blocks else {
+                return Err(UnknownCryptoError);
+            };
+
+            h0[BLOCK_POS..LANE_POS].copy_from_slice(&0u32.to_le_bytes()); // Block 0.
+            h0[LANE_POS..].copy_from_slice(&lane.to_le_bytes()); // Lane
 
             extended_hash(&h0, &mut tmp)?;
-            load_u64_into_le(&tmp, &mut blocks[(lane * lane_len) as usize]);
+            load_u64_into_le(&tmp, block_0);
 
-            h0[BLAKE2B_MAX_OUTSIZE..(BLAKE2B_MAX_OUTSIZE + size_of::<u32>())]
-                .copy_from_slice(&1u32.to_le_bytes()); // Block 1.
+            h0[BLOCK_POS..LANE_POS].copy_from_slice(&1u32.to_le_bytes()); // Block 1.
             extended_hash(&h0, &mut tmp)?;
-            load_u64_into_le(&tmp, &mut blocks[(lane * lane_len + 1) as usize]);
+            load_u64_into_le(&tmp, block_1);
         }
 
         let mut working_block = [0u64; 128];
@@ -884,22 +950,27 @@ impl<V: sealed::Variant> Argon2<V, Sequential> {
                         None
                     };
 
+                    // NOTE: All block indices are less than `n_blocks`, which is u32, so
+                    // these arith-ops should never wrap.
+                    let lane_start = lane.wrapping_mul(lane_len);
+                    let segment_start = (segment_n as u32).wrapping_mul(segment_length);
+
                     for segment_idx in offset..segment_length {
-                        let current_within_lane = segment_n as u32 * segment_length + segment_idx;
+                        let current_within_lane = segment_start.wrapping_add(segment_idx);
                         let previous_within_lane = if current_within_lane > 0 {
-                            current_within_lane - 1
+                            current_within_lane.wrapping_sub(1)
                         } else {
-                            lane_len - 1
+                            lane_len.wrapping_sub(1)
                         };
 
-                        let current_idx = (lane * lane_len + current_within_lane) as usize;
-                        let previous_idx = (lane * lane_len + previous_within_lane) as usize;
+                        let current_idx = lane_start.wrapping_add(current_within_lane) as usize;
+                        let previous_idx = lane_start.wrapping_add(previous_within_lane) as usize;
 
                         let (j1_idx, j2_idx) = if let Some(gidx) = gidx.as_mut() {
-                            gidx.get_next_j1j2(&mut working_block)
+                            gidx.get_next_j1j2(&mut working_block)?
                         } else {
                             // Data-dependent is lower 32 bits of previous block first word
-                            let previous = blocks[previous_idx][0];
+                            let previous = blocks.get(previous_idx).ok_or(UnknownCryptoError)?[0];
                             (previous & (u32::MAX as u64), previous >> 32)
                         };
 
@@ -913,8 +984,11 @@ impl<V: sealed::Variant> Argon2<V, Sequential> {
                             segment_n as u32,
                             segment_idx,
                             segment_length,
-                        );
-                        let reference_idx = (reference_lane * lane_len + reference_idx) as usize;
+                        )?;
+                        let reference_idx = reference_lane
+                            .wrapping_mul(lane_len)
+                            .wrapping_add(reference_idx)
+                            as usize;
 
                         if let (Some(prev_b), Some(ref_b)) =
                             (blocks.get(previous_idx), blocks.get(reference_idx))
@@ -926,7 +1000,7 @@ impl<V: sealed::Variant> Argon2<V, Sequential> {
                             {
                                 *el_tmp = el_prev ^ el_ref;
                             }
-                            let cur_b = blocks.get_mut(current_idx).unwrap();
+                            let cur_b = blocks.get_mut(current_idx).ok_or(UnknownCryptoError)?;
                             xor_slices!(working_block, cur_b);
                             fill_block(&mut working_block);
                             xor_slices!(working_block, cur_b);
@@ -940,13 +1014,9 @@ impl<V: sealed::Variant> Argon2<V, Sequential> {
 
         // XOR last block of each lane
         let mut ret_block = [0u64; 128];
-        for lane in 0..cost.parallelism {
-            for (ret_block, last) in ret_block
-                .iter_mut()
-                .zip(blocks[(lane * lane_len + lane_len - 1) as usize].iter())
-            {
-                *ret_block ^= *last;
-            }
+        for lane_blocks in blocks.chunks_exact(lane_len as usize) {
+            let last = lane_blocks.last().ok_or(UnknownCryptoError)?;
+            xor_slices!(last, ret_block);
         }
 
         store_u64_into_le(&ret_block, &mut tmp);
