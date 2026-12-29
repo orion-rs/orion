@@ -49,7 +49,10 @@ fn bits_to_bytes(bits: &[u8], bytes: &mut [u8]) {
 pub fn bytes_to_bits(bytes: &[u8], bits: &mut [u8]) {
     debug_assert_eq!(bytes.len(), bits.len() / 8);
 
-    for (by, bi) in bytes.iter().zip(bits.chunks_exact_mut(u8::BITS as usize)) {
+    for (by, bi) in bytes
+        .iter()
+        .zip(array_chunks_mut::<_, { u8::BITS as usize }>(bits))
+    {
         let x = u64::from(*by);
         let bits = (x & 0x01)
             | ((x & 0x02) << 7)

@@ -20,6 +20,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+use crate::util::array_chunks_mut;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct U32x4(
     pub(crate) u32,
@@ -89,8 +91,7 @@ impl U32x4 {
 
     pub(crate) fn store_into_le(&self, slice_in: &mut [u8]) {
         debug_assert_eq!(Some(slice_in.len()), size_of::<u32>().checked_mul(4));
-        for (chunk, n) in slice_in
-            .chunks_exact_mut(size_of::<u32>())
+        for (chunk, n) in array_chunks_mut::<_, { size_of::<u32>() }>(slice_in)
             .zip([self.0, self.1, self.2, self.3])
         {
             chunk.copy_from_slice(&n.to_le_bytes());

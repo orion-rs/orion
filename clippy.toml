@@ -1,2 +1,12 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+
+arithmetic-side-effects-allowed = [
+    # NOTE: 
+    # Relates to uses of impl Add,Sub,Mul, etc.
+    # Those implementations are modulo or otherwise implemented using 
+    # the above lints and thus made exempt here.
+    "hazardous::kem::ml_kem::internal::fe::FieldElement",
+    "hazardous::kem::ml_kem::internal::re::RingElement",
+    "hazardous::kem::ml_kem::internal::re::RingElementNTT",
+]

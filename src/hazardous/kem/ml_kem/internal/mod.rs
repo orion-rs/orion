@@ -37,6 +37,7 @@ use crate::hazardous::hash::sha3::sha3_256::Sha3_256;
 use crate::hazardous::hash::sha3::sha3_512::Sha3_512;
 use crate::hazardous::hash::sha3::shake256;
 use crate::hazardous::kem::ml_kem::Seed;
+use crate::util::{array_chunks, array_chunks_mut};
 use crate::{errors::UnknownCryptoError, hazardous::hash::sha3::sha3_256::SHA3_256_OUTSIZE};
 use core::fmt::Debug;
 use core::marker::PhantomData;
@@ -63,10 +64,10 @@ pub fn mat_mul_vec_transposed<const K: usize>(
 ) -> [RingElementNTT; K] {
     let mut ret = [RingElementNTT::zero(); K];
 
-    for (i, r) in ret.iter_mut().enumerate() {
-        for j in 0..K {
-            let product = mat[j][i] * vec[j];
-            *r += product;
+    debug_assert_eq!(mat.len(), vec.len());
+    for (row, v) in mat.iter().zip(vec.iter()) {
+        for (r, m) in ret.iter_mut().zip(row.iter()) {
+            *r += *m * *v;
         }
     }
 
@@ -74,19 +75,19 @@ pub fn mat_mul_vec_transposed<const K: usize>(
 }
 
 /// FIPS-203, Def. 4.5
-pub fn g(c: &[&[u8]]) -> ([u8; 32], ZeroizeWrap<[u8; 32]>) {
+pub fn g(c: &[&[u8]]) -> Result<([u8; 32], ZeroizeWrap<[u8; 32]>), UnknownCryptoError> {
     let mut state = Sha3_512::new();
     for input in c.iter() {
-        state.update(input).unwrap();
+        state.update(input)?;
     }
-    let hash = state.finalize().unwrap();
+    let hash = state.finalize()?;
 
     let mut rho = [0u8; 32];
     let mut sigma = zeroize_wrap!([0u8; 32]);
-    rho.copy_from_slice(&hash.as_ref()[0..32]);
-    sigma.copy_from_slice(&hash.as_ref()[32..64]);
+    rho.copy_from_slice(&hash.data.bytes[0..32]);
+    sigma.copy_from_slice(&hash.data.bytes[32..64]);
 
-    (rho, sigma)
+    Ok((rho, sigma))
 }
 
 /// Internal PKE-related function, for generalizing over the three different PKE parameter-sets.
@@ -110,10 +111,38 @@ pub trait PkeParameters: Debug {
     const ENCODE_SIZE_D_U: usize = Self::N * Self::D_U as usize / 8;
     const ENCODE_SIZE_D_V: usize = Self::N * Self::D_V as usize / 8;
 
+    /// Size of `dkPKE` part of decapsulation key (bytes).
+    const DK_PKE_SIZE: usize = ENCODE_SIZE_POLY * Self::K;
+    /// Size of `c1` part of ciphertext (bytes).
+    const C1_SIZE: usize = Self::ENCODE_SIZE_D_U * Self::K;
+
+    /// Obtain reference to individual parts of a decapsulation key:
+    ///
+    /// `(dkPKE, ekPKE, H(ek), z)`.
+    ///
+    /// FIPS-203, Algorithm 18.
+    #[allow(clippy::type_complexity)]
+    fn split_decapsulation_key(
+        dk: &[u8],
+    ) -> Result<(&[u8], &[u8], &[u8], &[u8]), UnknownCryptoError> {
+        let (dk_pke, rest) = dk
+            .split_at_checked(Self::DK_PKE_SIZE)
+            .ok_or(UnknownCryptoError)?;
+        let (ek_pke, rest) = rest
+            .split_at_checked(Self::EK_SIZE)
+            .ok_or(UnknownCryptoError)?;
+        let (h, z) = rest
+            .split_at_checked(SHA3_256_OUTSIZE)
+            .ok_or(UnknownCryptoError)?;
+        debug_assert_eq!(z.len(), 32);
+
+        Ok((dk_pke, ek_pke, h, z))
+    }
+
     /// "It is important to note that this checking process does not guarantee
     /// that ek is a properly produced output of ML-KEM.KeyGen.", p.36.
     fn encapsulation_key_check(ek: &[u8]) -> Result<(), UnknownCryptoError> {
-        debug_assert_eq!(Self::EK_SIZE, (ENCODE_SIZE_POLY * Self::K) + 32);
+        debug_assert_eq!(Self::EK_SIZE, const { (ENCODE_SIZE_POLY * Self::K) + 32 });
         // Encapsulation key check, Check 1.
         // This should never actually happen, since the Encapsulation key newtype has already
         // had a check on length.
@@ -125,13 +154,13 @@ pub trait PkeParameters: Debug {
         let mut modulus_check = [FieldElement::zero(); KYBER_POLY_DEG];
         let mut modulus_check_bytes = [0u8; ENCODE_SIZE_POLY];
 
-        for ek_part in ek.chunks_exact(ENCODE_SIZE_POLY).take(Self::K) {
+        for ek_part in array_chunks::<_, ENCODE_SIZE_POLY>(ek).take(Self::K) {
             // Check each of the encoded polynomials (K total). Since this is a public key,
             // it should be fine to abort early if the first parts fail.
             ByteSerialization::decode_12(ek_part, &mut modulus_check);
             ByteSerialization::encode_12(&modulus_check, &mut modulus_check_bytes);
 
-            if modulus_check_bytes != ek_part {
+            if modulus_check_bytes != *ek_part {
                 return Err(UnknownCryptoError);
             }
         }
@@ -151,12 +180,9 @@ pub trait PkeParameters: Debug {
         }
 
         // Decapsulation input check, Check 3.
-        let hash_check = Sha3_256::digest(&dk[ENCODE_SIZE_POLY * Self::K..(768 * Self::K) + 32])?;
-        if bool::from(
-            hash_check
-                .as_ref()
-                .ct_ne(&dk[(768 * Self::K) + 32..(768 * Self::K) + 64]),
-        ) {
+        let (_, ek_pke, h, _) = Self::split_decapsulation_key(dk)?;
+        let hash_check = Sha3_256::digest(ek_pke)?;
+        if bool::from(hash_check.as_ref().ct_ne(h)) {
             return Err(UnknownCryptoError);
         }
 
@@ -356,14 +382,12 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         let mut t_hat = [RingElementNTT::zero(); K];
 
         // Step 3:
-        let mut rho = [0u8; 32];
-        let ek_len = slice.len() - 32;
-        rho.copy_from_slice(&slice[ek_len..]);
+        let (t_hat_bytes, rho) = slice.split_last_chunk::<32>().ok_or(UnknownCryptoError)?;
 
         // Step 2:
         for (poly_decoded, ek_part) in t_hat
             .iter_mut()
-            .zip(slice[..ek_len].chunks_exact(ENCODE_SIZE_POLY))
+            .zip(array_chunks::<_, ENCODE_SIZE_POLY>(t_hat_bytes))
         {
             ByteSerialization::decode_12(ek_part, &mut poly_decoded.coefficients);
         }
@@ -372,7 +396,7 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         let mut mat_a = [[RingElementNTT::zero(); K]; K];
         for (i, row) in mat_a.iter_mut().enumerate() {
             for (j, re) in row.iter_mut().enumerate() {
-                *re = sample_ntt(&rho, &[j as u8, i as u8])?;
+                *re = sample_ntt(rho, &[j as u8, i as u8])?;
             }
         }
 
@@ -380,7 +404,8 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         let h_ek = Sha3_256::digest(slice)?;
 
         Ok(Self {
-            bytes: slice.try_into().unwrap(), // NOTE: Should never panic if encapsulation_key_check() succeeds.
+            // NOTE: Should never err if encapsulation_key_check() succeeds.
+            bytes: slice.try_into().map_err(|_| UnknownCryptoError)?,
             h_ek: h_ek.data.bytes,
             t_hat,
             mat_a,
@@ -398,23 +423,20 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         debug_assert_eq!(self.bytes.len(), Pke::EK_SIZE);
         debug_assert_eq!(c.len(), Pke::CIPHERTEXT_SIZE);
 
-        let mut n = 0;
-
         // Steps 9..12
         let mut y = [RingElement::zero(); K];
-        for y_re in y.iter_mut().take(Pke::K) {
+        for (y_re, n) in y.iter_mut().take(Pke::K).zip(0u8..) {
             *y_re = Pke::sample_poly_cbd_eta1(r, n)?;
-            n += 1;
         }
 
         // Steps 13..16
         let mut e1 = [RingElement::zero(); K];
-        for e1_re in e1.iter_mut().take(Pke::K) {
+        for (e1_re, n) in e1.iter_mut().take(Pke::K).zip(Pke::K as u8..) {
             *e1_re = Pke::sample_poly_cbd_eta2(r, n)?;
-            n += 1;
         }
 
         // Step 17
+        let n = const { 2 * Pke::K as u8 }; // total loops run so far in spec
         #[cfg(feature = "zeroize")]
         let mut e2: RingElement = Pke::sample_poly_cbd_eta2(r, n)?;
         #[cfg(not(feature = "zeroize"))]
@@ -422,8 +444,8 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
 
         // Step 18
         let mut y_hat = [RingElementNTT::zero(); K];
-        for i in 0..Pke::K {
-            y_hat[i] = to_ntt(&y[i]);
+        for (yh, y_re) in y_hat.iter_mut().zip(y.iter()) {
+            *yh = to_ntt(y_re);
         }
         #[cfg(feature = "zeroize")]
         y.zeroize();
@@ -481,11 +503,14 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         }
 
         debug_assert_eq!(
-            Pke::ENCODE_SIZE_D_U * Pke::K + Pke::ENCODE_SIZE_D_V,
+            const { Pke::C1_SIZE + Pke::ENCODE_SIZE_D_V },
             Pke::CIPHERTEXT_SIZE
         );
+        let (c1, c2) = c
+            .split_at_mut_checked(Pke::C1_SIZE)
+            .ok_or(UnknownCryptoError)?;
 
-        for (c1_part, u_poly) in c
+        for (c1_part, u_poly) in c1
             .chunks_mut(Pke::ENCODE_SIZE_D_U)
             .take(Pke::K)
             .zip(u.iter())
@@ -500,10 +525,7 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         for fe in v.coefficients.iter_mut() {
             *fe = FieldElement::new(fe.compress(Pke::D_V));
         }
-        Pke::encode_dv(
-            &v.coefficients,
-            &mut c[Pke::CIPHERTEXT_SIZE - Pke::ENCODE_SIZE_D_V..Pke::CIPHERTEXT_SIZE],
-        );
+        Pke::encode_dv(&v.coefficients, c2);
 
         #[cfg(feature = "zeroize")]
         v.zeroize();
@@ -525,7 +547,7 @@ impl<const K: usize, const ENCODED_SIZE: usize, Pke: PkeParameters> EncapKey<K, 
         }
 
         // Step 1: (K, r) ← G(m‖H(ek))
-        let (k, r) = g(&[m, self.h_ek.as_ref()]);
+        let (k, r) = g(&[m, self.h_ek.as_ref()])?;
 
         // Step 2: c ← K-PKE.Encrypt(ek, m, r)
         self.encrypt(m, r.as_ref(), c)?;
@@ -578,14 +600,16 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
 impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize, Pke: PkeParameters>
     DecapKey<K, ENCODED_SIZE_EK, ENCODED_SIZE_DK, Pke>
 {
-    pub(crate) fn get_encapsulation_key_bytes(&self) -> &[u8] {
-        &self.bytes[ENCODE_SIZE_POLY * K..(768 * K) + 32]
+    pub(crate) fn get_encapsulation_key_bytes(&self) -> Result<&[u8], UnknownCryptoError> {
+        let (_, ek_pke, _, _) = Pke::split_decapsulation_key(&self.bytes)?;
+
+        Ok(ek_pke)
     }
 
     pub(crate) fn unchecked_from_slice(slice: &[u8]) -> Result<Self, UnknownCryptoError> {
         Pke::decapsulation_key_check(slice)?;
 
-        let dk_pke = &slice[0..ENCODE_SIZE_POLY * Pke::K];
+        let (dk_pke, _, _, _) = Pke::split_decapsulation_key(slice)?;
         let mut s_hat = [RingElementNTT::zero(); K];
         for (dk_part, s_hat_poly) in dk_pke
             .chunks(ENCODE_SIZE_POLY)
@@ -596,7 +620,8 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
         }
 
         Ok(Self {
-            bytes: slice.try_into().unwrap(), // NOTE: Should never panic if decapsulation_key_check() succeeds.
+            // NOTE: Should never err if decapsulation_key_check() succeeds.
+            bytes: slice.try_into().map_err(|_| UnknownCryptoError)?,
             s_hat,
             _phantom: PhantomData,
         })
@@ -609,10 +634,8 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
         debug_assert_eq!(Pke::K, K);
         debug_assert_eq!(c.len(), Pke::CIPHERTEXT_SIZE);
 
-        // Step 1:
-        let c1 = &c[..Pke::ENCODE_SIZE_D_U * Pke::K];
-        // Step 2:
-        let c2 = &c[Pke::ENCODE_SIZE_D_U * Pke::K..Pke::CIPHERTEXT_SIZE];
+        // Step 1, 2:
+        let (c1, c2) = c.split_at_checked(Pke::C1_SIZE).ok_or(UnknownCryptoError)?;
 
         // Step 3:
         let mut u = [RingElement::zero(); K];
@@ -665,23 +688,17 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
         // with already pre-cached `ek`. Do NOT let a user directly
         // or indirectly invoke this function without making sure
         // that the `self` decapuslation key belong with passed `ek`.
-        debug_assert_eq!(ek, &self.get_encapsulation_key_bytes());
+        debug_assert_eq!(self.get_encapsulation_key_bytes(), Ok(ek.as_ref()));
         debug_assert_eq!(c.len(), Pke::CIPHERTEXT_SIZE);
 
-        // Step 1:
-        let dk_pke = &self.bytes[0..ENCODE_SIZE_POLY * Pke::K];
-        // Step 2:
-        let ek_pke = &self.bytes[dk_pke.len()..(768 * Pke::K) + 32];
-        // Step 3:
-        let h = &self.bytes[dk_pke.len() + ek_pke.len()..(768 * Pke::K) + 64];
-        // Step 4:
-        let z = &self.bytes[dk_pke.len() + ek_pke.len() + h.len()..(768 * Pke::K) + 96];
+        // Step 1..4:
+        let (_, ek_pke, h, z) = Pke::split_decapsulation_key(&self.bytes)?;
 
         // Step 5:
         let m = self.decrypt(c)?;
 
         // Step 6:
-        let (mut k, r) = g(&[&m, h]);
+        let (mut k, r) = g(&[&m, h])?;
 
         // Step 7:
         let mut k_bar = zeroize_wrap!([0u8; 32]);
@@ -691,7 +708,7 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
         xof.squeeze(k_bar.as_mut())?;
 
         // Step 8:
-        debug_assert_eq!(self.get_encapsulation_key_bytes(), ek_pke);
+        debug_assert_eq!(ek.bytes.as_slice(), ek_pke);
         ek.encrypt(&m, r.as_ref(), c_prime)?;
 
         // Step 9:
@@ -713,7 +730,7 @@ impl<const K: usize, const ENCODED_SIZE_EK: usize, const ENCODED_SIZE_DK: usize,
     ) -> Result<[u8; 32], UnknownCryptoError> {
         // In this case we aren't provided a cached encapsulation key.
         let ek =
-            EncapKey::<K, ENCODED_SIZE_EK, Pke>::from_bytes(self.get_encapsulation_key_bytes())?;
+            EncapKey::<K, ENCODED_SIZE_EK, Pke>::from_bytes(self.get_encapsulation_key_bytes()?)?;
 
         self.mlkem_decap_internal_with_ek(c, c_prime, &ek)
     }
@@ -735,8 +752,7 @@ impl<Pke: PkeParameters> KeyPairInternal<Pke> {
         ek: &mut EncapKey<K, ENCODED_SIZE_EK, Pke>,
         dk: &mut DecapKey<K, ENCODED_SIZE_EK, ENCODED_SIZE_DK, Pke>,
     ) -> Result<(), UnknownCryptoError> {
-        let (rho, sigma) = g(&[d, &[Pke::K as u8]]);
-        let mut n = 0;
+        let (rho, sigma) = g(&[d, &[Pke::K as u8]])?;
 
         // Steps 3..7
         for (i, v) in ek.mat_a.iter_mut().enumerate().take(Pke::K) {
@@ -747,29 +763,29 @@ impl<Pke: PkeParameters> KeyPairInternal<Pke> {
 
         // Steps 8..11
         let mut s = [RingElement::zero(); K];
-        for se in s.iter_mut() {
+        for (se, n) in s.iter_mut().zip(0u8..) {
             *se = Pke::sample_poly_cbd_eta1(sigma.as_ref(), n)?;
-            n += 1;
         }
 
         // Steps 12..15
         let mut e = [RingElement::zero(); K];
-        for ee in e.iter_mut() {
+        for (ee, n) in e.iter_mut().zip(Pke::K as u8..) {
             *ee = Pke::sample_poly_cbd_eta1(sigma.as_ref(), n)?;
-            n += 1;
         }
 
-        for i in 0..Pke::K {
-            dk.s_hat[i] = to_ntt(&s[i]);
-            ek.t_hat[i] = to_ntt(&e[i]);
+        for (sh, se) in dk.s_hat.iter_mut().zip(s.iter()) {
+            *sh = to_ntt(se);
+        }
+        for (th, ee) in ek.t_hat.iter_mut().zip(e.iter()) {
+            *th = to_ntt(ee);
         }
 
         zeroize_call!(s);
 
         // t ← A ∘ ŝ + ê
-        for i in 0..Pke::K {
-            for j in 0..Pke::K {
-                ek.t_hat[i] += ek.mat_a[i][j] * dk.s_hat[j];
+        for (th, row) in ek.t_hat.iter_mut().zip(ek.mat_a.iter()) {
+            for (a, sh) in row.iter().zip(dk.s_hat.iter()) {
+                *th += *a * *sh;
             }
         }
 
@@ -777,13 +793,12 @@ impl<Pke: PkeParameters> KeyPairInternal<Pke> {
         for (re, ek_part) in ek
             .t_hat
             .iter()
-            .zip(ek.bytes.chunks_exact_mut(ENCODE_SIZE_POLY))
+            .zip(array_chunks_mut::<_, ENCODE_SIZE_POLY>(&mut ek.bytes))
         {
             ByteSerialization::encode_12(&re.coefficients, ek_part);
         }
 
-        let idx = ENCODED_SIZE_EK - rho.len();
-        ek.bytes[idx..].copy_from_slice(&rho);
+        *ek.bytes.last_chunk_mut().ok_or(UnknownCryptoError)? = rho;
 
         // Cache hash of ek so we don't need to re-compute for every encap().
         let h_ek = Sha3_256::digest(&ek.bytes)?;
@@ -793,7 +808,7 @@ impl<Pke: PkeParameters> KeyPairInternal<Pke> {
         for (re, dk_part) in dk
             .s_hat
             .iter()
-            .zip(dk.bytes.chunks_exact_mut(ENCODE_SIZE_POLY))
+            .zip(array_chunks_mut::<_, ENCODE_SIZE_POLY>(&mut dk.bytes))
         {
             ByteSerialization::encode_12(&re.coefficients, dk_part);
         }
@@ -830,23 +845,27 @@ impl<Pke: PkeParameters> KeyPairInternal<Pke> {
         };
 
         // Step 1 + 2. (ekPKE, dkPKE) ← K-PKE.KeyGen(d)
-        Self::keygen(
-            &seed.unprotected_as_ref()[..32],
-            &mut encap_key,
-            &mut decap_key,
-        )?;
+        Self::keygen(&seed.data.bytes[..32], &mut encap_key, &mut decap_key)?;
 
         // Step 3. dk ← (dkPKE‖ek‖H(ek)‖z)
-        decap_key.bytes[(ENCODE_SIZE_POLY * K)..(ENCODE_SIZE_POLY * K) + Pke::EK_SIZE]
-            .copy_from_slice(&encap_key.bytes);
-        decap_key.bytes
-            [(ENCODE_SIZE_POLY * K) + Pke::EK_SIZE..(ENCODE_SIZE_POLY * K) + Pke::EK_SIZE + 32]
-            .copy_from_slice(Sha3_256::digest(&encap_key.bytes).unwrap().as_ref());
-        decap_key.bytes[(ENCODE_SIZE_POLY * K) + Pke::EK_SIZE + 32
-            ..(ENCODE_SIZE_POLY * K) + Pke::EK_SIZE + 32 + 32]
-            .copy_from_slice(&seed.unprotected_as_ref()[32..64]);
+        let (_, rest) = decap_key
+            .bytes
+            .split_at_mut_checked(Pke::DK_PKE_SIZE)
+            .ok_or(UnknownCryptoError)?;
+        let (dk_ek, rest) = rest
+            .split_at_mut_checked(ENCODED_SIZE_EK)
+            .ok_or(UnknownCryptoError)?;
+        let (dk_h, dk_z) = rest
+            .split_first_chunk_mut::<SHA3_256_OUTSIZE>()
+            .ok_or(UnknownCryptoError)?;
+        dk_ek.copy_from_slice(&encap_key.bytes);
+        *dk_h = encap_key.h_ek;
+        dk_z.copy_from_slice(&seed.data.bytes[32..64]);
 
-        debug_assert_eq!(encap_key, decap_key.get_encapsulation_key_bytes());
+        debug_assert_eq!(
+            decap_key.get_encapsulation_key_bytes(),
+            Ok(encap_key.as_ref())
+        );
 
         Ok((encap_key, decap_key))
     }

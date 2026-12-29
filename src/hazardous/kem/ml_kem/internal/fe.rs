@@ -126,7 +126,6 @@ impl FieldElement {
     /// https://github.com/FiloSottile/mlkem768
     pub fn decompress(y: u32, d: u8) -> Self {
         debug_assert!((1..=11).contains(&d));
-
         debug_assert!(y < (1u32 << d));
 
         let div: u32 = y.wrapping_mul(KYBER_Q);

@@ -189,7 +189,7 @@ impl TryFrom<&DecapsulationKey> for Public<MlKem768EncapKey> {
             { MlKem768Internal::EK_SIZE },
             MlKem768Internal,
         >::from_bytes(
-            value.data.get_encapsulation_key_bytes()
+            value.data.get_encapsulation_key_bytes()?,
         )?))
     }
 }
@@ -245,7 +245,7 @@ impl DecapsulationKey {
     #[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
     /// Perform decapsulation of a [`Ciphertext`].
     pub fn decap(&self, c: &Ciphertext) -> Result<SharedSecret, UnknownCryptoError> {
-        let ek = Public::<MlKem768EncapKey>::try_from(self.data.get_encapsulation_key_bytes())?;
+        let ek = Public::<MlKem768EncapKey>::try_from(self.data.get_encapsulation_key_bytes()?)?;
         let mut c_prime_buf = [0u8; MlKem768Internal::CIPHERTEXT_SIZE];
 
         #[cfg(feature = "zeroize")]
@@ -464,7 +464,7 @@ mod tests {
         let kp = KeyPair::try_from(&seed).unwrap();
         assert_eq!(
             &kp.public().as_ref(),
-            &kp.private().data.get_encapsulation_key_bytes()
+            &kp.private().data.get_encapsulation_key_bytes().unwrap()
         );
         assert_eq!(kp.seed(), &seed);
     }
