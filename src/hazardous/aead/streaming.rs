@@ -179,9 +179,11 @@ fn padding(input: usize) -> usize {
         return 0;
     }
 
-    let rem = input % 16;
-
-    if rem != 0 { 16 - rem } else { 0 }
+    match input % 16 {
+        0 => 0,
+        // NOTE: Should never wrap because rem will always be < 16.
+        rem => 16usize.wrapping_sub(rem),
+    }
 }
 
 /// Streaming XChaCha20Poly1305 state.
@@ -216,12 +218,9 @@ impl StreamXChaCha20Poly1305 {
         &mut self,
         text: &[u8],
         ad: &[u8],
-        msglen: usize,
         block: &[u8],
-        textpos: usize,
     ) -> Result<Poly1305Tag, UnknownCryptoError> {
-        debug_assert!(text.len() >= textpos + msglen);
-
+        let msglen = text.len();
         let mut chacha20_ctx = ChaCha20::new(&self.key, &self.get_nonce());
         let mut poly = ChaCha20Poly1305::poly1305_init(&mut chacha20_ctx);
 
@@ -229,14 +228,17 @@ impl StreamXChaCha20Poly1305 {
 
         poly.process_pad_to_blocksize(ad)?;
         poly.update(block)?;
-        poly.update(&text[textpos..(textpos + msglen)])?;
-        poly.update(&pad[..padding(CHACHA_BLOCKSIZE.wrapping_sub(msglen))])?;
+        poly.update(text)?;
+        poly.update(
+            pad.get(..padding(CHACHA_BLOCKSIZE.wrapping_sub(msglen)))
+                .ok_or(UnknownCryptoError)?,
+        )?;
         pad[..8].copy_from_slice(&(ad.len() as u64).to_le_bytes());
         pad[8..16].copy_from_slice(
-            &((CHACHA_BLOCKSIZE as u64)
+            &(CHACHA_BLOCKSIZE as u64)
                 .checked_add(msglen as u64)
-                .unwrap())
-            .to_le_bytes(),
+                .ok_or(UnknownCryptoError)?
+                .to_le_bytes(),
         );
         poly.update(&pad)?;
 
@@ -250,7 +252,7 @@ impl StreamXChaCha20Poly1305 {
         mac: &Poly1305Tag,
         tag: &StreamTag,
     ) -> Result<(), UnknownCryptoError> {
-        xor_slices!(mac.unprotected_as_ref()[..INONCEBYTES], self.inonce);
+        xor_slices!(mac.data.bytes[..INONCEBYTES], self.inonce);
         self.counter = self.counter.wrapping_add(1);
         if bool::from(
             !(tag.as_byte() & StreamTag::Rekey.as_byte()).ct_eq(&0u8) | self.counter.ct_eq(&0u32),
@@ -264,7 +266,7 @@ impl StreamXChaCha20Poly1305 {
     /// Initialize a `StreamXChaCha20Poly1305` struct with a given secret key and nonce.
     pub fn new(secret_key: &SecretKey, nonce: &Nonce) -> Self {
         let mut inonce = [0u8; INONCEBYTES];
-        inonce.copy_from_slice(&nonce.as_ref()[HCHACHA_NONCESIZE..]);
+        inonce.copy_from_slice(&nonce.data.bytes[HCHACHA_NONCESIZE..]);
 
         Self {
             key: XChaCha20::subkey_and_ietf_nonce(secret_key, nonce).0,
@@ -302,36 +304,34 @@ impl StreamXChaCha20Poly1305 {
         dst_out: &mut [u8],
         tag: &StreamTag,
     ) -> Result<(), UnknownCryptoError> {
-        let msglen = plaintext.len();
-        match ABYTES.checked_add(msglen) {
-            Some(out_min_len) => {
-                if dst_out.len() < out_min_len {
-                    return Err(UnknownCryptoError);
-                }
-            }
-            None => return Err(UnknownCryptoError),
-        };
+        // tag || ciphertext || mac
+        let (dst_tag, dst_rest) = dst_out.split_first_mut().ok_or(UnknownCryptoError)?;
+        let (dst_ciphertext, dst_rest) = dst_rest
+            .split_at_mut_checked(plaintext.len())
+            .ok_or(UnknownCryptoError)?;
+        let (dst_mac, _) = dst_rest
+            .split_first_chunk_mut::<POLY1305_OUTSIZE>()
+            .ok_or(UnknownCryptoError)?;
 
         let mut block = [0u8; CHACHA_BLOCKSIZE];
         let ad = ad.unwrap_or(&[0u8; 0]);
 
-        let macpos = TAG_SIZE + msglen;
         let nonce = self.get_nonce();
 
         block[0] = tag.as_byte();
         let mut ctx = ChaCha20::new(&self.key, &nonce);
         ctx.set_position(1);
         ctx.xor_keystream_into(&mut block)?;
-        dst_out[0] = block[0];
+        *dst_tag = block[0];
 
-        if msglen != 0 {
+        if !plaintext.is_empty() {
             debug_assert_eq!(ctx.position(), 2);
-            dst_out[TAG_SIZE..macpos].copy_from_slice(plaintext);
-            ctx.xor_keystream_into(&mut dst_out[TAG_SIZE..macpos])?;
+            dst_ciphertext.copy_from_slice(plaintext);
+            ctx.xor_keystream_into(dst_ciphertext)?;
         }
 
-        let mac = self.generate_auth_tag(dst_out, ad, msglen, &block, TAG_SIZE)?;
-        dst_out[macpos..(macpos + POLY1305_OUTSIZE)].copy_from_slice(mac.unprotected_as_ref());
+        let mac = self.generate_auth_tag(dst_ciphertext, ad, &block)?;
+        *dst_mac = mac.data.bytes;
 
         self.advance_state(&mac, tag)
     }
@@ -345,38 +345,37 @@ impl StreamXChaCha20Poly1305 {
         ad: Option<&[u8]>,
         dst_out: &mut [u8],
     ) -> Result<StreamTag, UnknownCryptoError> {
-        if ciphertext.len() < ABYTES {
-            return Err(UnknownCryptoError);
-        }
-
-        let msglen = ciphertext.len() - ABYTES;
-        if dst_out.len() < msglen {
-            return Err(UnknownCryptoError);
-        }
+        // tag || ciphertext || mac
+        let (encrypted_tag, rest) = ciphertext.split_first().ok_or(UnknownCryptoError)?;
+        let (ciphertext, expected_mac) = rest
+            .split_last_chunk::<POLY1305_OUTSIZE>()
+            .ok_or(UnknownCryptoError)?;
+        let dst_plaintext = dst_out
+            .get_mut(..ciphertext.len())
+            .ok_or(UnknownCryptoError)?;
 
         let mut block = [0u8; CHACHA_BLOCKSIZE];
         let ad = ad.unwrap_or(&[0u8; 0]);
 
-        let macpos = TAG_SIZE + msglen;
         let nonce = self.get_nonce();
 
-        block[0] = ciphertext[0];
+        block[0] = *encrypted_tag;
         let mut ctx = ChaCha20::new(&self.key, &nonce);
         ctx.set_position(1);
         ctx.xor_keystream_into(&mut block)?;
         let tag = block[0];
 
-        block[0] = ciphertext[0];
-        let mac = self.generate_auth_tag(ciphertext, ad, msglen, &block, TAG_SIZE)?;
-        if !(mac == ciphertext[macpos..macpos + mac.len()]) {
+        block[0] = *encrypted_tag;
+        let mac = self.generate_auth_tag(ciphertext, ad, &block)?;
+        if mac != expected_mac {
             return Err(UnknownCryptoError);
         }
 
         let tag = StreamTag::try_from(tag)?;
-        if msglen != 0 {
+        if !ciphertext.is_empty() {
             debug_assert_eq!(ctx.position(), 2);
-            dst_out[..msglen].copy_from_slice(&ciphertext[TAG_SIZE..(TAG_SIZE + msglen)]);
-            ctx.xor_keystream_into(&mut dst_out[..msglen])?;
+            dst_plaintext.copy_from_slice(ciphertext);
+            ctx.xor_keystream_into(dst_plaintext)?;
         }
 
         self.advance_state(&mac, &tag)?;
