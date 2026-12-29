@@ -40,7 +40,7 @@ pub fn barrett_reduce(value: u32) -> u32 {
     const SHIFT: u64 = 24;
 
     let quo: u32 = ((u64::from(value) * MUL) >> SHIFT) as u32;
-    let r = value - (quo * KYBER_Q);
+    let r = value.wrapping_sub(quo.wrapping_mul(KYBER_Q));
     // NOTE: Guaranteed now 0 <= r < 2q. This is where we add the
     // conditional subtraction.
     debug_assert!((0..KYBER_Q * 2).contains(&r));
@@ -108,13 +108,13 @@ impl FieldElement {
 
         let div: u32 = self.0 << d;
         let mut quo: u32 = ((u64::from(div) * MUL) >> SHIFT) as u32;
-        let rem: u32 = div - (quo * KYBER_Q);
+        let rem: u32 = div.wrapping_sub(quo.wrapping_mul(KYBER_Q));
         debug_assert!(rem < KYBER_Q + KYBER_Q / 2);
 
-        quo += ((KYBER_Q / 2).overflowing_sub(rem).0 >> 31) & 1;
-        quo += ((KYBER_Q + KYBER_Q / 2 - rem) >> 31) & 1;
+        quo = quo.wrapping_add(((KYBER_Q / 2).overflowing_sub(rem).0 >> 31) & 1);
+        quo = quo.wrapping_add(((KYBER_Q + KYBER_Q / 2).wrapping_sub(rem) >> 31) & 1);
 
-        let mask: u32 = (1 << d as u32) - 1;
+        let mask: u32 = !(u32::MAX << d);
 
         ((quo & mask) as u16) as u32
     }
@@ -127,9 +127,11 @@ impl FieldElement {
     pub fn decompress(y: u32, d: u8) -> Self {
         debug_assert!((1..=11).contains(&d));
 
-        let div: u32 = y * KYBER_Q;
-        let mut quo: u32 = div >> d as u32;
-        quo += (div >> (d as u32 - 1)) & 1;
+        debug_assert!(y < (1u32 << d));
+
+        let div: u32 = y.wrapping_mul(KYBER_Q);
+        let mut quo: u32 = div >> d;
+        quo = quo.wrapping_add((div >> d.wrapping_sub(1)) & 1);
 
         debug_assert!(quo < KYBER_Q);
 
@@ -148,14 +150,16 @@ impl Add for FieldElement {
     type Output = Self;
 
     fn add(self, other: Self) -> Self {
-        let x: u32 = self.0 + other.0;
+        debug_assert!(self.0 < KYBER_Q && other.0 < KYBER_Q);
+        let x: u32 = self.0.wrapping_add(other.0);
         Self(conditional_sub_u32(x))
     }
 }
 
 impl AddAssign<&Self> for FieldElement {
     fn add_assign(&mut self, rhs: &Self) {
-        self.0 = conditional_sub_u32(self.0 + rhs.0)
+        debug_assert!(self.0 < KYBER_Q && rhs.0 < KYBER_Q);
+        self.0 = conditional_sub_u32(self.0.wrapping_add(rhs.0))
     }
 }
 
@@ -172,7 +176,8 @@ impl Mul for FieldElement {
     type Output = Self;
 
     fn mul(self, other: Self) -> Self {
-        Self(barrett_reduce(self.0 * other.0))
+        debug_assert!(self.0 < KYBER_Q && other.0 < KYBER_Q);
+        Self(barrett_reduce(self.0.wrapping_mul(other.0)))
     }
 }
 
