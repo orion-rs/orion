@@ -123,7 +123,7 @@ impl Blake2b {
         let mut tmp = [0u8; BLAKE2B_MAX_OUTSIZE];
         self._state._finalize(&mut tmp)?;
 
-        Digest::try_from(&tmp[..self._state.size])
+        Digest::try_from(tmp.get(..self._state.size).ok_or(UnknownCryptoError)?)
     }
 }
 

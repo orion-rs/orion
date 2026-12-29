@@ -135,7 +135,7 @@ pub use high_level::kem;
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
+    clippy::arithmetic_side_effects
 )]
 /// Testing framework.
 pub mod test_framework;

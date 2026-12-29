@@ -184,7 +184,7 @@ impl Blake2b {
         let mut tmp = zeroize_wrap!([0u8; BLAKE2B_MAX_OUTSIZE]);
         self._state._finalize(&mut tmp)?;
 
-        Tag::try_from(&tmp[..self._state.size])
+        Tag::try_from(tmp.get(..self._state.size).ok_or(UnknownCryptoError)?)
     }
 
     #[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
