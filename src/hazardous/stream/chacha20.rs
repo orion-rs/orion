@@ -415,11 +415,13 @@ impl ChaCha20 {
     /// bytes can be generated from here on out. If [`Self::is_exhausted()`], then
     /// this gives `0` if no leftover.
     pub fn keystream_remaining(&self) -> u64 {
-        debug_assert!((u32::MAX as u64 + 1) * (CHACHA_BLOCKSIZE as u64) < u64::MAX);
+        // NOTE: Should never wrap since all keystream bytes fit within a u64.
+        const { assert!((u32::MAX as u64 + 1) * (CHACHA_BLOCKSIZE as u64) < u64::MAX) };
+        debug_assert!(usize::from(self.blockoffset) < CHACHA_BLOCKSIZE);
         let leftover: u64 = if self.blockoffset == 0 {
             0
         } else {
-            (CHACHA_BLOCKSIZE - self.blockoffset as usize) as u64
+            (CHACHA_BLOCKSIZE as u64).wrapping_sub(self.blockoffset as u64)
         };
 
         // If the keystream is exhausted, the only possible keystream
@@ -432,11 +434,11 @@ impl ChaCha20 {
         // keystream block exactly at streampos, which has then
         // subsequently been bumped in keystream_block(), so
         // leftover is the bytes from streampos-1.
-        let max: u64 = (u32::MAX as u64) + 1; // (0..=u32::MAX)
-        let remblocks: u64 = max - (self.streampos as u64);
-        let rembytes: u64 = remblocks * CHACHA_BLOCKSIZE as u64;
+        let max: u64 = const { (u32::MAX as u64) + 1 }; // (0..=u32::MAX)
+        let remblocks: u64 = max.wrapping_sub(self.streampos as u64);
+        let rembytes: u64 = remblocks.wrapping_mul(CHACHA_BLOCKSIZE as u64);
 
-        rembytes + leftover
+        rembytes.wrapping_add(leftover)
     }
 
     /// Set the position/counter of the [`ChaCha20`] state, to a specific block.
@@ -458,13 +460,16 @@ impl ChaCha20 {
     /// Set the byte position within the [`ChaCha20`] state. This will set the correct
     /// state block counter internally and any offset if needed.
     pub fn set_byte_position(&mut self, pos: u64) -> Result<(), UnknownCryptoError> {
+        // NOTE: cast and use as u64 to satisfy stricter clippy lints arithmetic side effects
+        const BLOCKSIZE: u64 = CHACHA_BLOCKSIZE as u64;
+
         if pos >= MAX_KEYSTREAM_BYTES {
             return Err(UnknownCryptoError);
         }
 
-        let block = pos / CHACHA_BLOCKSIZE as u64;
+        let block = pos / BLOCKSIZE;
         debug_assert!((0..=u32::MAX).contains(&(block as u32)));
-        let offset = pos % CHACHA_BLOCKSIZE as u64;
+        let offset = pos % BLOCKSIZE;
         debug_assert!((0..=CHACHA_BLOCKSIZE).contains(&(offset as usize)));
         self.set_position(block as u32);
 
@@ -489,15 +494,18 @@ impl ChaCha20 {
             return MAX_KEYSTREAM_BYTES;
         }
 
-        if self.blockoffset == 0 {
-            return self.streampos as u64 * CHACHA_BLOCKSIZE as u64;
-        }
+        let block = if self.blockoffset == 0 || self.exhausted {
+            self.streampos
+        } else {
+            // [`keystream_block()`] has advanced `streampos` past the block currently in use.
+            debug_assert_ne!(self.streampos, 0);
+            self.streampos.wrapping_sub(1)
+        };
 
-        if self.exhausted {
-            return self.streampos as u64 * CHACHA_BLOCKSIZE as u64 + self.blockoffset as u64;
-        }
-
-        (self.streampos - 1) as u64 * CHACHA_BLOCKSIZE as u64 + self.blockoffset as u64
+        // NOTE: Should never wrap since all keystream bytes fit within a u64.
+        (block as u64)
+            .wrapping_mul(CHACHA_BLOCKSIZE as u64)
+            .wrapping_add(self.blockoffset as u64)
     }
 
     #[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
@@ -528,32 +536,35 @@ impl ChaCha20 {
             // leftover. This unused rem is safe to use. This function should only ever execute once after
             // self.exhausted == true.
             let offset = self.blockoffset as usize;
-            let want = core::cmp::min(CHACHA_BLOCKSIZE - offset, bytes.len());
-            xor_slices(
-                &self.keystreamblock[offset..offset + want],
-                &mut bytes[..want],
-            );
+            let unused = self
+                .keystreamblock
+                .get(offset..)
+                .ok_or(UnknownCryptoError)?;
+            let want = core::cmp::min(unused.len(), bytes.len());
+            let (chunk, rest) = bytes.split_at_mut_checked(want).ok_or(UnknownCryptoError)?;
+            xor_slices(unused, chunk);
 
-            bytes = &mut bytes[want..];
-            self.blockoffset = ((offset + want) & (CHACHA_BLOCKSIZE - 1)) as u8;
+            bytes = rest;
+            // NOTE: Max of CHACHA_BLOCKSIZE before reducing.
+            self.blockoffset = (offset.wrapping_add(want) % CHACHA_BLOCKSIZE) as u8;
         }
 
-        while bytes.len() >= CHACHA_BLOCKSIZE {
+        let mut blocks = bytes.chunks_exact_mut(CHACHA_BLOCKSIZE);
+        for block in blocks.by_ref() {
             self.next_producible()?;
 
             self.keystream_block();
-            xor_slices(&self.keystreamblock, bytes);
-            bytes = &mut bytes[CHACHA_BLOCKSIZE..];
+            xor_slices(&self.keystreamblock, block);
         }
 
-        if !bytes.is_empty() {
-            debug_assert!(bytes.len() < CHACHA_BLOCKSIZE);
+        let last = blocks.into_remainder();
+        if !last.is_empty() {
+            debug_assert!(last.len() < CHACHA_BLOCKSIZE);
             self.next_producible()?;
 
             self.keystream_block();
-            let offset = bytes.len();
-            xor_slices(&self.keystreamblock[..offset], bytes);
-            self.blockoffset = offset as u8;
+            xor_slices(&self.keystreamblock, last);
+            self.blockoffset = last.len() as u8;
         }
 
         Ok(())
