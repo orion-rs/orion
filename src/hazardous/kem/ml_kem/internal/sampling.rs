@@ -35,24 +35,23 @@ pub fn sample_ntt(seed: &[u8; 32], ij: &[u8; 2]) -> Result<RingElementNTT, Unkno
 
     let mut a_hat = RingElementNTT::zero();
 
-    let mut j = 0;
-    while j < 256 {
+    let mut coefficients = a_hat.coefficients.iter_mut();
+    while coefficients.len() > 0 {
         let mut c = [0u8; 3];
         xof.squeeze(&mut c)?;
 
-        let d1: i16 = (c[0] as i16) + 256 * ((c[1] as i16) & 15);
+        let d1: i16 = (c[0] as i16) | (((c[1] as i16) & 15) << 8);
         debug_assert!(d1 >= 0 && d1 < 2i16.pow(12));
 
-        let d2: i16 = ((c[1] as i16) >> 4u16) + 16i16 * (c[2] as i16);
+        let d2: i16 = ((c[1] as i16) >> 4u16) | ((c[2] as i16) << 4u16);
         debug_assert!(d2 >= 0 && d2 < 2i16.pow(12));
 
-        if d1 < KYBER_Q as i16 {
-            a_hat[j] = FieldElement(d1 as u32);
-            j += 1;
-        }
-        if d2 < KYBER_Q as i16 && j < 256 {
-            a_hat[j] = FieldElement(d2 as u32);
-            j += 1;
+        for (d, coeff) in [d1, d2]
+            .into_iter()
+            .filter(|d| *d < KYBER_Q as i16)
+            .zip(coefficients.by_ref())
+        {
+            *coeff = FieldElement(d as u32);
         }
     }
 
@@ -83,22 +82,25 @@ pub fn sample_poly_cbd(
 
     let mut f: RingElement = RingElement::zero();
 
-    for i in 0..256 {
+    debug_assert_eq!(bits.len() / 512, eta);
+    for (coeff, eta_bits) in f.coefficients.iter_mut().zip(bits.chunks_exact(eta << 1)) {
+        let (x_bits, y_bits) = eta_bits.split_at(eta);
         let mut x: u8 = 0;
         let mut y: u8 = 0;
 
-        for j in 0..eta {
-            x += bits[(2 * i * eta) + j];
-            y += bits[(2 * i * eta) + eta + j];
+        for (x_bit, y_bit) in x_bits.iter().zip(y_bits.iter()) {
+            x = x.wrapping_add(*x_bit);
+            y = y.wrapping_add(*y_bit);
         }
 
         debug_assert!(x <= eta as u8);
         debug_assert!(y <= eta as u8);
 
-        f[i] = FieldElement::new(x as u32) - FieldElement::new(y as u32);
+        *coeff = FieldElement::new(x as u32) - FieldElement::new(y as u32);
 
         debug_assert!(
-            (f[i].0 <= eta as u32) || (KYBER_Q - (eta as u32) <= f[i].0 && f[i].0 < KYBER_Q)
+            (coeff.0 <= eta as u32)
+                || (KYBER_Q.wrapping_sub(eta as u32) <= coeff.0 && coeff.0 < KYBER_Q)
         );
     }
 

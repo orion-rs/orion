@@ -21,20 +21,20 @@
 // SOFTWARE.
 
 use super::fe::FieldElement;
+use crate::util::{array_chunks, array_chunks_mut};
 use core::ops::{Add, AddAssign, Mul, Sub};
-use core::ops::{Index, IndexMut};
 #[cfg(feature = "zeroize")]
 use zeroize::Zeroize;
 
 fn sub_poly(p1: &[FieldElement; 256], p2: &[FieldElement; 256], ret: &mut [FieldElement; 256]) {
-    for idx in 0..256 {
-        ret[idx] = p1[idx] - p2[idx];
+    for ((r, a), b) in ret.iter_mut().zip(p1.iter()).zip(p2.iter()) {
+        *r = *a - *b;
     }
 }
 
 fn add_poly(p1: &[FieldElement; 256], p2: &[FieldElement; 256], ret: &mut [FieldElement; 256]) {
-    for idx in 0..256 {
-        ret[idx] = p1[idx] + p2[idx];
+    for ((r, a), b) in ret.iter_mut().zip(p1.iter()).zip(p2.iter()) {
+        *r = *a + *b;
     }
 }
 
@@ -86,23 +86,6 @@ impl RingElement {
         }
 
         Self { coefficients }
-    }
-}
-
-impl Index<usize> for RingElement {
-    type Output = FieldElement;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        debug_assert!(index <= 255);
-
-        &self.coefficients[index]
-    }
-}
-
-impl IndexMut<usize> for RingElement {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        debug_assert!(index <= 255);
-        &mut self.coefficients[index]
     }
 }
 
@@ -176,22 +159,6 @@ impl RingElementNTT {
     }
 }
 
-impl Index<usize> for RingElementNTT {
-    type Output = FieldElement;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        debug_assert!(index <= 255);
-        &self.coefficients[index]
-    }
-}
-
-impl IndexMut<usize> for RingElementNTT {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        debug_assert!(index <= 255);
-        &mut self.coefficients[index]
-    }
-}
-
 impl AddAssign for RingElementNTT {
     fn add_assign(&mut self, other: Self) {
         for (coeff_ret, coeff_rhs) in self.coefficients.iter_mut().zip(other.coefficients.iter()) {
@@ -210,15 +177,13 @@ impl Mul for RingElementNTT {
     fn mul(self, other: Self) -> Self {
         let mut h_hat = Self::zero();
 
-        for i in 0..128 {
-            let a0 = self.coefficients[2 * i];
-            let a1 = self.coefficients[2 * i + 1];
-            let b0 = other.coefficients[2 * i];
-            let b1 = other.coefficients[2 * i + 1];
-            let (c0, c1) = Self::base_case_multiply(a0, a1, b0, b1, FieldElement(GAMMA_ALL[i]));
-
-            h_hat[2 * i] = c0;
-            h_hat[2 * i + 1] = c1;
+        for (((h, [a0, a1]), [b0, b1]), gamma) in array_chunks_mut(&mut h_hat.coefficients)
+            .zip(array_chunks(&self.coefficients))
+            .zip(array_chunks(&other.coefficients))
+            .zip(GAMMA_ALL.iter())
+        {
+            let (c0, c1) = Self::base_case_multiply(*a0, *a1, *b0, *b1, FieldElement(*gamma));
+            *h = [c0, c1];
         }
 
         h_hat
@@ -253,25 +218,27 @@ pub const GAMMA_ALL: [u32; 128] = [
 
 // FIPS-203, Algorithm 9.
 pub fn to_ntt(f: &RingElement) -> RingElementNTT {
-    let mut i = 1;
-    let mut len = 128;
     let mut f_hat = RingElementNTT::copy_from_non_ntt(f);
 
-    while len >= 2 {
-        let mut start = 0;
-        while start < 256 {
-            let zeta = FieldElement::new(ZETA_ALL[i]);
-            i += 1;
+    // Zeta index 1..=127, where the layers use 1, 2, 4, .., 64 zetas.
+    let mut zetas = ZETA_ALL.iter().skip(1);
+    for len in [128, 64, 32, 16, 8, 4, 2] {
+        for (block, zeta) in f_hat
+            .coefficients
+            .chunks_exact_mut(len << 1)
+            .zip(zetas.by_ref())
+        {
+            let zeta = FieldElement::new(*zeta);
 
-            for j in start..(start + len) {
-                let t: FieldElement = zeta * f_hat[j + len];
-                f_hat[j + len] = f_hat[j] - t;
-                f_hat[j] = f_hat[j] + t;
+            let (lo, hi) = block.split_at_mut(len);
+            for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+                let t: FieldElement = zeta * *b;
+                *b = *a - t;
+                *a = *a + t;
             }
-            start += 2 * len;
         }
-        len >>= 1; // Same as division by 2
     }
+    debug_assert_eq!(zetas.len(), 0);
 
     f_hat
 }
@@ -280,24 +247,25 @@ pub fn to_ntt(f: &RingElement) -> RingElementNTT {
 pub fn inverse_ntt(f_hat: &RingElementNTT) -> RingElement {
     let mut f = RingElement::copy_from_ntt(f_hat);
 
-    let mut len = 2;
-    let mut i = 127;
-    while len <= 128 {
-        let mut start = 0;
-        while start < 256 {
-            let zeta = FieldElement::new(ZETA_ALL[i]);
-            i -= 1;
+    // Zeta index 127..=1, where the layers use 64, 32, .., 1 zetas.
+    let mut zetas = ZETA_ALL.iter().skip(1).rev();
+    for len in [2, 4, 8, 16, 32, 64, 128] {
+        for (block, zeta) in f
+            .coefficients
+            .chunks_exact_mut(len << 1)
+            .zip(zetas.by_ref())
+        {
+            let zeta = FieldElement::new(*zeta);
 
-            for j in start..(start + len) {
-                let t: FieldElement = f[j];
-                f[j] = t + f[j + len];
-                f[j + len] = zeta * (f[j + len] - t);
+            let (lo, hi) = block.split_at_mut(len);
+            for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+                let t: FieldElement = *a;
+                *a = t + *b;
+                *b = zeta * (*b - t);
             }
-
-            start += 2 * len;
         }
-        len *= 2;
     }
+    debug_assert_eq!(zetas.len(), 0);
 
     for fe in f.coefficients.iter_mut() {
         *fe = *fe * FieldElement(3303);
