@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+use crate::errors::UnknownCryptoError;
 use crate::hazardous::hash::blake3::internal::{
     BLOCK_LEN, CFState, ChainingValue, CompressionFn, OutputReader, ROOT,
 };
@@ -47,10 +48,11 @@ impl PartialEq for TreeStack {
         // self.stack is derived from the secret key
         // when BLAKE3 runs in keyed mode.
         let len = self.stack_len as usize;
-        self.stack[..len]
-            .as_flattened()
-            .ct_eq(other.stack[..len].as_flattened())
-            .into()
+        match (self.stack.get(..len), other.stack.get(..len)) {
+            (Some(lhs), Some(rhs)) => lhs.as_flattened().ct_eq(rhs.as_flattened()).into(),
+            // `stack_len` never exceeds MAX_TREE_DEPTH
+            _ => false,
+        }
     }
 }
 
@@ -87,46 +89,59 @@ impl TreeStack {
     //
     // Note: Call only after the at least 1 byte of the following chunk has
     // been supplied.
-    pub fn push(&mut self, mut config: PushCommand) {
+    pub fn push(&mut self, mut config: PushCommand) -> Result<(), UnknownCryptoError> {
         while config.total_chunks & 1 == 0 {
-            let sibling = self.pop();
+            let sibling = self.pop()?;
             config.next_cv =
                 self.parent_cv(sibling, config.next_cv, config.key_words, config.flags);
             config.total_chunks >>= 1;
         }
-        self.push_merged(config.next_cv);
+        self.push_merged(config.next_cv)
     }
 
-    fn push_merged(&mut self, cv: ChainingValue) {
-        self.stack[self.stack_len as usize] = cv;
-        self.stack_len += 1;
+    fn push_merged(&mut self, cv: ChainingValue) -> Result<(), UnknownCryptoError> {
+        *self
+            .stack
+            .get_mut(usize::from(self.stack_len))
+            .ok_or(UnknownCryptoError)? = cv;
+        // NOTE: At most MAX_TREE_DEPTH, since there was a slot left.
+        self.stack_len = self.stack_len.wrapping_add(1);
+
+        Ok(())
     }
 
     // Pops the top of the stack
     //
     // The popped value is not manually deleted, only the counter is decreased.
-    fn pop(&mut self) -> ChainingValue {
-        self.stack_len -= 1;
-        self.stack[self.stack_len as usize]
+    fn pop(&mut self) -> Result<ChainingValue, UnknownCryptoError> {
+        self.stack_len = self.stack_len.checked_sub(1).ok_or(UnknownCryptoError)?;
+
+        self.stack
+            .get(usize::from(self.stack_len))
+            .copied()
+            .ok_or(UnknownCryptoError)
     }
 
     // Produces the root of the tree
     //
     // Merges the current chaining value with every CV in the stack
-    pub fn root_output(&mut self, mut config: FinalizeCommand) -> OutputReader {
+    pub fn root_output(
+        &mut self,
+        mut config: FinalizeCommand,
+    ) -> Result<OutputReader, UnknownCryptoError> {
         // Squash all remaining chunks up to the last one
         while self.stack_len > 1 {
-            let next_cv = self.pop();
+            let next_cv = self.pop()?;
             config.current_cv =
                 self.parent_cv(next_cv, config.current_cv, config.key_words, config.flags);
         }
 
-        let final_cv = self.pop();
+        let final_cv = self.pop()?;
         let final_flags = config.flags | ROOT;
         let msgs = merge_msgs(final_cv, config.current_cv);
         let merge_state = CFState::new(config.key_words, 0, BLOCK_LEN as u32, final_flags);
 
-        OutputReader::new(merge_state, msgs)
+        Ok(OutputReader::new(merge_state, msgs))
     }
 
     fn parent_state(
@@ -200,7 +215,8 @@ mod tests {
             total_chunks: 1,
             key_words: MOCK_IV,
             flags: 0,
-        });
+        })
+        .unwrap();
 
         // Push second chunk (total_chunks = 2 -> even, MUST merge with chunk 1)
         tree.push(PushCommand {
@@ -208,7 +224,8 @@ mod tests {
             total_chunks: 2,
             key_words: MOCK_IV,
             flags: 0,
-        });
+        })
+        .unwrap();
 
         // Assert
         assert_eq!(

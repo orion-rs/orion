@@ -20,13 +20,10 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-use core::array;
-use core::cmp::min;
-use core::ops::{Index, IndexMut};
-
 use subtle::ConstantTimeEq;
 
 use crate::errors::UnknownCryptoError;
+use crate::util::{array_chunks, drain_buffer, fill_buffer};
 
 pub(crate) const BLOCK_LEN: usize = 64;
 pub(crate) const CHUNK_LEN: usize = 1024;
@@ -51,9 +48,6 @@ fn chunk_end_flags(is_root: bool) -> u32 {
 pub(crate) const IV: [u32; 8] = [
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
 ];
-
-// Permutation done after each round (except for the last one)
-const MSG_PERMUTATION: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
 
 // 32B intermediate hash output (a.k.a. chaining value)
 pub(crate) type ChainingValue = [u32; 8];
@@ -125,13 +119,20 @@ impl ChunkState {
     /// Returns the length of the already consumed chunk content in bytes.
     /// Invariant: len <= CHUNK_LEN
     pub(crate) fn len(&self) -> usize {
-        BLOCK_LEN * self.blocks_compressed as usize + self.block_len as usize
+        // NOTE: Given the invariant, this never wraps.
+        BLOCK_LEN
+            .wrapping_mul(usize::from(self.blocks_compressed))
+            .wrapping_add(usize::from(self.block_len))
     }
 
     /// Consumes the provided `input`. The size of the input must not be
     /// greater than CHUNK_LEN - len().
-    pub(crate) fn update(&mut self, input: &[u8]) {
-        debug_assert!(input.len() <= CHUNK_LEN - self.len());
+    pub(crate) fn update(&mut self, input: &[u8]) -> Result<(), UnknownCryptoError> {
+        debug_assert!(
+            CHUNK_LEN
+                .checked_sub(self.len())
+                .is_some_and(|free| input.len() <= free)
+        );
         let mut input_view = input;
 
         while !input_view.is_empty() {
@@ -139,11 +140,13 @@ impl ChunkState {
                 self.compress_block();
             }
 
-            let taken: usize = self.append_to_block(input_view);
-            self.block_len += taken as u8;
-
-            input_view = &input_view[taken..]
+            let mut block_len = usize::from(self.block_len);
+            input_view = fill_buffer(&mut self.block, &mut block_len, input_view)?;
+            // NOTE: At most BLOCK_LEN.
+            self.block_len = block_len as u8;
         }
+
+        Ok(())
     }
 
     pub(crate) fn root_output(&mut self, is_root: bool) -> OutputReader {
@@ -162,17 +165,6 @@ impl ChunkState {
         compress(state, &msgs)
     }
 
-    fn append_to_block(&mut self, input: &[u8]) -> usize {
-        let want = BLOCK_LEN - self.block_len as usize;
-        let take = min(input.len(), want);
-
-        let start = self.block_len as usize;
-        let end = start + take;
-        self.block[start..end].clone_from_slice(&input[..take]);
-
-        take
-    }
-
     // No checks done whether the block is filled properly. Make sure
     // self.block_len == BLOCK_LEN
     fn compress_block(&mut self) {
@@ -184,17 +176,17 @@ impl ChunkState {
     }
 
     fn accumulate_blocks(&self) -> [u32; 16] {
-        let mut chunks = self.block.chunks_exact(4);
-        let msgs: [u32; 16] = array::from_fn(|_| {
-            let chunk = chunks.next().unwrap();
-            u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
-        });
+        let mut msgs = [0u32; 16];
+        for (msg, chunk) in msgs.iter_mut().zip(array_chunks(&self.block)) {
+            *msg = u32::from_le_bytes(*chunk);
+        }
 
         msgs
     }
 
     fn update_after_block(&mut self) {
-        self.blocks_compressed += 1;
+        debug_assert!(self.blocks_compressed < const { (CHUNK_LEN / BLOCK_LEN) as u8 });
+        self.blocks_compressed = self.blocks_compressed.wrapping_add(1);
         self.block_len = 0;
         self.block = [0; BLOCK_LEN];
         self.flags &= !CHUNK_START;
@@ -233,8 +225,8 @@ impl OutputReader {
     }
 
     pub(crate) fn squeeze(&mut self, out_slice: &mut [u8]) -> Result<(), UnknownCryptoError> {
-        let mut squeezed = 0usize;
-        while squeezed < out_slice.len() {
+        let mut out = out_slice;
+        while !out.is_empty() {
             let block_idx = self.position / 64;
             // we're requesting a different block than what we have cached
             if Some(block_idx) != self.block_n {
@@ -243,16 +235,14 @@ impl OutputReader {
             }
 
             let buffer_idx = (self.position % 64) as usize;
-            let available = &self.buffer[buffer_idx..];
-            let want = min(available.len(), out_slice.len() - squeezed);
-            out_slice[squeezed..squeezed + want].copy_from_slice(&available[..want]);
+            let mut drained = buffer_idx;
+            out = drain_buffer(&self.buffer, &mut drained, out)?;
 
-            squeezed += want; // should not overflow because the below err on 2^64 would errors first
-            if let Some(pos) = self.position.checked_add(want as u64) {
-                self.position = pos;
-            } else {
-                return Err(UnknownCryptoError);
-            }
+            let squeezed = drained.wrapping_sub(buffer_idx);
+            self.position = self
+                .position
+                .checked_add(squeezed as u64)
+                .ok_or(UnknownCryptoError)?;
         }
 
         Ok(())
@@ -267,6 +257,7 @@ impl OutputReader {
         let compressed = compress(state.clone(), &self.msgs);
         let block_output = Self::block_output(&compressed, &state);
         for (word, chunk_bytes) in block_output
+            .as_flattened()
             .iter()
             .zip(self.buffer.chunks_mut(size_of::<u32>()))
         {
@@ -275,17 +266,26 @@ impl OutputReader {
     }
 
     // Constructs the output as defined in the standard: 32B words
-    fn block_output(compressed: &CFState, init_state: &CFState) -> [u32; 16] {
-        let block_words: [u32; 16] = array::from_fn(|i| {
-            if i < 8 {
-                compressed[i] ^ compressed[i + 8]
-            } else {
-                compressed[i] ^ init_state[i - 8]
-            }
-        });
-
-        block_words
+    fn block_output(compressed: &CFState, init_state: &CFState) -> [[u32; 8]; 2] {
+        [
+            xor_words(
+                compressed.input_chaining_values,
+                compressed.last_eight_words(),
+            ),
+            xor_words(
+                compressed.last_eight_words(),
+                init_state.input_chaining_values,
+            ),
+        ]
     }
+}
+
+fn xor_words(mut lhs: [u32; 8], rhs: [u32; 8]) -> [u32; 8] {
+    for (l, r) in lhs.iter_mut().zip(rhs.iter()) {
+        *l ^= r;
+    }
+
+    lhs
 }
 
 // Internal compression function state
@@ -332,7 +332,24 @@ impl CFState {
     }
 
     pub fn truncate(self) -> ChainingValue {
-        array::from_fn(|i| self[i] ^ self[i + 8])
+        xor_words(self.input_chaining_values, self.last_eight_words())
+    }
+
+    /// State-ward following the input chaining values.
+    fn last_eight_words(&self) -> [u32; 8] {
+        let [iv0, iv1, iv2, iv3] = self.iv;
+        let [counter_lo, counter_hi] = self.counter;
+
+        [
+            iv0,
+            iv1,
+            iv2,
+            iv3,
+            counter_lo,
+            counter_hi,
+            self.block_amount,
+            self.flags,
+        ]
     }
 
     fn to_le_array(counter: u64) -> [u32; 2] {
@@ -340,71 +357,52 @@ impl CFState {
     }
 }
 
-impl Index<usize> for CFState {
-    type Output = u32;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        match index {
-            0..=7 => &self.input_chaining_values[index],
-            8..=11 => &self.iv[index - 8],
-            12..=13 => &self.counter[index - 12],
-            14 => &self.block_amount,
-            15 => &self.flags,
-            _ => panic!("accessing by invalid index"),
-        }
-    }
-}
-
-impl IndexMut<usize> for CFState {
-    fn index_mut(&mut self, index: usize) -> &mut u32 {
-        match index {
-            0..=7 => &mut self.input_chaining_values[index],
-            8..=11 => &mut self.iv[index - 8],
-            12..=13 => &mut self.counter[index - 12],
-            14 => &mut self.block_amount,
-            15 => &mut self.flags,
-            _ => panic!("accessing by invalid index"),
-        }
-    }
-}
-
 pub(crate) type CompressionFn = fn(CFState, &[u32; 16]) -> CFState;
 
 // Quater round, also called 'G', representing the round function similarly
 // to BLAKE2 or ChaCha
-fn quater_round(state: &mut CFState, a: usize, b: usize, c: usize, d: usize, msg1: u32, msg2: u32) {
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(msg1);
-    state[d] = (state[d] ^ state[a]).rotate_right(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(12);
+fn quater_round(a: &mut u32, b: &mut u32, c: &mut u32, d: &mut u32, msg1: u32, msg2: u32) {
+    *a = a.wrapping_add(*b).wrapping_add(msg1);
+    *d = (*d ^ *a).rotate_right(16);
+    *c = c.wrapping_add(*d);
+    *b = (*b ^ *c).rotate_right(12);
 
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(msg2);
-    state[d] = (state[d] ^ state[a]).rotate_right(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(7);
+    *a = a.wrapping_add(*b).wrapping_add(msg2);
+    *d = (*d ^ *a).rotate_right(8);
+    *c = c.wrapping_add(*d);
+    *b = (*b ^ *c).rotate_right(7);
 }
 
-fn mix_columns(state: &mut CFState, msgs: &[u32; 16]) {
-    quater_round(state, 0, 4, 8, 12, msgs[0], msgs[1]);
-    quater_round(state, 1, 5, 9, 13, msgs[2], msgs[3]);
-    quater_round(state, 2, 6, 10, 14, msgs[4], msgs[5]);
-    quater_round(state, 3, 7, 11, 15, msgs[6], msgs[7]);
-}
-
-fn mix_diagonals(state: &mut CFState, msgs: &[u32; 16]) {
-    quater_round(state, 0, 5, 10, 15, msgs[8], msgs[9]);
-    quater_round(state, 1, 6, 11, 12, msgs[10], msgs[11]);
-    quater_round(state, 2, 7, 8, 13, msgs[12], msgs[13]);
-    quater_round(state, 3, 4, 9, 14, msgs[14], msgs[15]);
-}
-
+#[rustfmt::skip]
 fn round(state: &mut CFState, msgs: &[u32; 16]) {
-    mix_columns(state, msgs);
-    mix_diagonals(state, msgs);
+    let CFState {
+        input_chaining_values: [s0, s1, s2, s3, s4, s5, s6, s7],
+        iv: [s8, s9, s10, s11],
+        counter: [s12, s13],
+        block_amount: s14,
+        flags: s15,
+    } = state;
+
+    // Mix columns
+    quater_round(s0, s4, s8, s12, msgs[0], msgs[1]);
+    quater_round(s1, s5, s9, s13, msgs[2], msgs[3]);
+    quater_round(s2, s6, s10, s14, msgs[4], msgs[5]);
+    quater_round(s3, s7, s11, s15, msgs[6], msgs[7]);
+
+    // Mix diagonals
+    quater_round(s0, s5, s10, s15, msgs[8], msgs[9]);
+    quater_round(s1, s6, s11, s12, msgs[10], msgs[11]);
+    quater_round(s2, s7, s8, s13, msgs[12], msgs[13]);
+    quater_round(s3, s4, s9, s14, msgs[14], msgs[15]);
 }
 
-fn permute_msgs(msgs: [u32; 16]) -> [u32; 16] {
-    array::from_fn(|i| msgs[MSG_PERMUTATION[i]])
+// Permutation done after each round (except for the last one)
+#[rustfmt::skip]
+fn permute_msgs(m: [u32; 16]) -> [u32; 16] {
+    [
+        m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+        m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
+    ]
 }
 
 pub(crate) fn compress(mut init_state: CFState, msgs: &[u32; 16]) -> CFState {
@@ -454,7 +452,7 @@ mod tests {
         let data = [0x42; 65];
 
         // Act
-        chunk.update(&data);
+        chunk.update(&data).unwrap();
 
         // Assert
         assert_eq!(
@@ -554,9 +552,10 @@ mod tests {
             round(&mut state, &current_msgs);
             current_msgs = permute_msgs(current_msgs);
 
-            for j in 0..16 {
+            let words = [state.input_chaining_values, state.last_eight_words()];
+            for (j, word) in words.as_flattened().iter().enumerate() {
                 assert_eq!(
-                    state[j], expected_rounds[i][j],
+                    *word, expected_rounds[i][j],
                     "State mismatch at round {} word {:02}",
                     i, j
                 );
@@ -582,7 +581,7 @@ mod tests {
         let mut chunk = ChunkState::new(&[12345u32; 8], 1, 0u32);
         // Absorb a known non-zero block so both the key-bearing *cv*
         // and the input-bearing *block* hold identifiable data.
-        chunk.update(&[0xAB; 64]);
+        chunk.update(&[0xAB; 64]).unwrap();
 
         let test_debug_contents = format!("{:?}", chunk);
         assert!(!test_debug_contents.contains(&format!("{:?}", chunk.cv)));
