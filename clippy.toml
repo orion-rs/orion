@@ -14,4 +14,9 @@ arithmetic-side-effects-allowed = [
     "hazardous::dsa::ml_dsa::internal::fe::RingElementNTT",
     "hazardous::dsa::ml_dsa::internal::fe::Vector",
     "hazardous::dsa::ml_dsa::internal::fe::VectorNTT",
+    
+    # NOTE: 
+    # Relates to uses of impl Add,Sub,Mul, etc.
+    # Those are provided and used as-is by fiat-crypto which is formally proven to be correct
+    "hazardous::ecc::x25519::FieldElement",
 ]

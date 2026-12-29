@@ -339,8 +339,14 @@ pub(crate) fn mont_ladder(scalar: &[u8; PRIVATE_KEY_SIZE], point: FieldElement) 
 
     let mut swap: u8 = 0;
 
-    for idx in (0..=254).rev() {
-        let bit = (scalar[idx >> 3] >> (idx & 7)) & 1;
+    // The scalar bits from most to least significant, without the masked 255 bit.
+    let scalar_bits = scalar
+        .iter()
+        .rev()
+        .flat_map(|byte| (0..u8::BITS).rev().map(move |idx| (byte >> idx) & 1))
+        .skip(1);
+
+    for bit in scalar_bits {
         swap ^= bit;
         FieldElement::conditional_swap(swap, &mut x2, &mut x3);
         FieldElement::conditional_swap(swap, &mut z2, &mut z3);
@@ -439,10 +445,9 @@ impl TypeSpec for X25519PublicKey {
     /// SECURITY: This overrides the default variable-time [`PartialEq`] with
     /// a variable time one, in order to include high-bit masking.
     fn vartime_partial_eq(lhs: &Self::TypeData, rhs: &[u8]) -> bool {
-        debug_assert_eq!(lhs.bytes.len(), PUBLIC_KEY_SIZE);
-        if lhs.bytes.len() != rhs.len() {
+        let Some((rhs, [])) = rhs.split_first_chunk::<PUBLIC_KEY_SIZE>() else {
             return false;
-        }
+        };
 
         lhs.bytes[..31] == rhs[..31] && (lhs.bytes[31] & 127u8) == (rhs[31] & 127u8)
     }
