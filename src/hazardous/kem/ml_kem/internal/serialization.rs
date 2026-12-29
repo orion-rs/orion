@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 use super::fe::{FieldElement, barrett_reduce};
+use crate::util::{array_chunks, array_chunks_mut};
 
 #[cfg(test)]
 /// FIPS-203, Algorithm 3.
@@ -46,7 +47,7 @@ fn bits_to_bytes(bits: &[u8], bytes: &mut [u8]) {
 // turning it into vectorized NEON and requiring too many value to symbolically track,
 // to allow BINSEC cargo-checkct to work.
 pub fn bytes_to_bits(bytes: &[u8], bits: &mut [u8]) {
-    debug_assert_eq!(bytes.len() * 8, bits.len());
+    debug_assert_eq!(bytes.len(), bits.len() / 8);
 
     for (by, bi) in bytes.iter().zip(bits.chunks_exact_mut(u8::BITS as usize)) {
         let x = u64::from(*by);
@@ -72,7 +73,7 @@ impl ByteSerialization {
     /// d = 1.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn encode_1(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in coefficients.chunks(8).zip(out.iter_mut()) {
+        for (scalar, b) in array_chunks::<_, 8>(coefficients).zip(out.iter_mut()) {
             let mut byte: u8 = 0;
             byte |= (scalar[0].0 as u8 & 0x1).overflowing_shl(7 - 7).0;
             byte |= (scalar[1].0 as u8 & 0x1).overflowing_shl(7 - 6).0;
@@ -93,7 +94,7 @@ impl ByteSerialization {
         // NOTE(brycx): Old code was per bit, we loop it here to avoid LLVM
         // turning it into vectorized NEON and requiring too many value to symbolically track,
         // to allow BINSEC cargo-checkct to work.
-        for (b, s) in inbytes.iter().zip(out.chunks_exact_mut(8)) {
+        for (b, s) in inbytes.iter().zip(array_chunks_mut::<_, 8>(out)) {
             let b = u32::from(*b);
             for (j, fe) in s.iter_mut().enumerate() {
                 fe.0 = (b >> j) & 1;
@@ -105,7 +106,7 @@ impl ByteSerialization {
     /// d = 4.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn encode_4(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in coefficients.chunks(2).zip(out.iter_mut()) {
+        for (scalar, b) in array_chunks::<_, 2>(coefficients).zip(out.iter_mut()) {
             let mut byte: u8 = 0;
             byte |= (scalar[0].0 as u8).overflowing_shl(4 * 0).0;
             byte |= (scalar[1].0 as u8).overflowing_shl(4 * 1).0;
@@ -118,7 +119,7 @@ impl ByteSerialization {
     /// d = 4.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn decode_4(inbytes: &[u8], out: &mut [FieldElement]) {
-        for (b, s) in inbytes.iter().zip(out.chunks_exact_mut(2)) {
+        for (b, s) in inbytes.iter().zip(array_chunks_mut::<_, 2>(out)) {
             s[0].0 = ((b & 0xF) as u16) as u32;
             s[1].0 = ((b >> 4) as u16) as u32;
         }
@@ -129,7 +130,7 @@ impl ByteSerialization {
     /// Encode coeffs into 5-bit bytes, segmenting 8 coeffs into 5 full bytes.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn encode_5(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in coefficients.chunks(8).zip(out.chunks_exact_mut(5)) {
+        for (scalar, b) in array_chunks::<_, 8>(coefficients).zip(array_chunks_mut::<_, 5>(out)) {
             let mut bits: u64 = 0;
             bits |= (scalar[0].0 as u64).overflowing_shl(5 * 0).0;
             bits |= (scalar[1].0 as u64).overflowing_shl(5 * 1).0;
@@ -152,7 +153,7 @@ impl ByteSerialization {
     /// d = 5.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn decode_5(inbytes: &[u8], out: &mut [FieldElement]) {
-        for (b, s) in inbytes.chunks(5).zip(out.chunks_exact_mut(8)) {
+        for (b, s) in array_chunks::<_, 5>(inbytes).zip(array_chunks_mut::<_, 8>(out)) {
             let mut bits: u64 = 0;
             bits |= (b[0] as u64) << (8 * (4 - 4));
             bits |= (b[1] as u64) << (8 * (4 - 3));
@@ -176,7 +177,7 @@ impl ByteSerialization {
     /// Encode coeffs, segmenting 10 coeffs into 5 full bytes.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn encode_10(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in coefficients.chunks(4).zip(out.chunks_exact_mut(5)) {
+        for (scalar, b) in array_chunks::<_, 4>(coefficients).zip(array_chunks_mut::<_, 5>(out)) {
             let mut bits: u64 = 0;
             bits |= (scalar[0].0 as u64).overflowing_shl(10 * 0).0;
             bits |= (scalar[1].0 as u64).overflowing_shl(10 * 1).0;
@@ -195,7 +196,7 @@ impl ByteSerialization {
     /// d = 10.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn decode_10(inbytes: &[u8], out: &mut [FieldElement]) {
-        for (b, s) in inbytes.chunks(5).zip(out.chunks_exact_mut(4)) {
+        for (b, s) in array_chunks::<_, 5>(inbytes).zip(array_chunks_mut::<_, 4>(out)) {
             let mut bits: u64 = 0;
             bits |= (b[0] as u64) << (8 * (4 - 4));
             bits |= (b[1] as u64) << (8 * (4 - 3));
@@ -215,7 +216,7 @@ impl ByteSerialization {
     /// Encode coeffs, segmenting 8 coeffs into 11 full bytes.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn encode_11(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in coefficients.chunks(8).zip(out.chunks_exact_mut(11)) {
+        for (scalar, b) in array_chunks::<_, 8>(coefficients).zip(array_chunks_mut::<_, 11>(out)) {
             let mut bits: u128 = 0;
             bits |= (scalar[0].0 as u128).overflowing_shl(11 * 0).0;
             bits |= (scalar[1].0 as u128).overflowing_shl(11 * 1).0;
@@ -244,7 +245,7 @@ impl ByteSerialization {
     /// d = 11.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn decode_11(inbytes: &[u8], out: &mut [FieldElement]) {
-        for (b, s) in inbytes.chunks(11).zip(out.chunks_exact_mut(8)) {
+        for (b, s) in array_chunks::<_, 11>(inbytes).zip(array_chunks_mut::<_, 8>(out)) {
             let mut bits: u128 = 0;
             bits |= (b[0] as u128) << (8 * (10 - 10));
             bits |= (b[1] as u128) << (8 * (10 - 9));
@@ -273,7 +274,7 @@ impl ByteSerialization {
     /// d = 12.
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn encode_12(coefficients: &[FieldElement], out: &mut [u8]) {
-        for (scalar, b) in coefficients.chunks(2).zip(out.chunks_exact_mut(3)) {
+        for (scalar, b) in array_chunks::<_, 2>(coefficients).zip(array_chunks_mut::<_, 3>(out)) {
             let s1: u16 = (scalar[0].0 as u16) & 0xFFF;
             let s2: u16 = (scalar[1].0 as u16) & 0xFFF;
             let bits: u32 = ((s2 as u32) << 12) | s1 as u32;
@@ -292,7 +293,7 @@ impl ByteSerialization {
     /// and then reduces the result modulo q."
     #[allow(clippy::identity_op, clippy::eq_op, clippy::erasing_op)]
     pub fn decode_12(inbytes: &[u8], out: &mut [FieldElement]) {
-        for (b, s) in inbytes.chunks(3).zip(out.chunks_exact_mut(2)) {
+        for (b, s) in array_chunks::<_, 3>(inbytes).zip(array_chunks_mut::<_, 2>(out)) {
             let mut bits: u32 = 0;
             bits |= (b[0] as u32) << (8 * (2 - 2));
             bits |= (b[1] as u32) << (8 * (2 - 1));
