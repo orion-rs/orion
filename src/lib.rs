@@ -129,5 +129,13 @@ pub use high_level::signer;
 pub use high_level::kem;
 
 #[doc(hidden)]
+// NOTE: Effectively all tests not part of public consumption API.
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+)]
 /// Testing framework.
 pub mod test_framework;
