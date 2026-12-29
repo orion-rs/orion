@@ -31,6 +31,7 @@ pub mod sha512;
 
 pub(crate) mod sha2_core {
     use crate::errors::UnknownCryptoError;
+    use crate::util::{array_chunks, fill_buffer, pad_buffer};
     use core::fmt::Debug;
     use core::marker::PhantomData;
     use core::ops::*;
@@ -55,14 +56,14 @@ pub(crate) mod sha2_core {
         + BitXor<Output = Self>
         + Shr<Self>
         + Default
-        + Div<Output = Self>
-        + From<usize>
+        + From<u8>
+        + TryFrom<usize, Error = UnknownCryptoError>
         + Copy
         + Debug
         + PartialEq<Self>
         + MaybeZeroize
     {
-        #[cfg(any(debug_assertions, test))]
+        #[cfg(test)]
         const MAX: Self;
 
         fn wrapping_add(&self, rhs: Self) -> Self;
@@ -81,15 +82,10 @@ pub(crate) mod sha2_core {
 
         fn as_be(&self, dest: &mut [u8]);
 
-        fn from_be(src: &[u8]) -> Self;
-
         #[allow(clippy::wrong_self_convention)]
         fn as_be_bytes(src: &[Self], dest: &mut [u8]);
 
         fn from_be_bytes(src: &[u8], dest: &mut [Self]);
-
-        #[cfg(any(debug_assertions, test))]
-        fn less_than_or_equal(&self, rhs: Self) -> bool;
     }
 
     /// Trait to define a specific SHA2 variant.
@@ -99,6 +95,9 @@ pub(crate) mod sha2_core {
 
         /// The initial hash value H(0) as defined in FIPS 180-4.
         const H0: [W; 8];
+
+        /// Bits in a single message block.
+        const BLOCK_BITS: W;
 
         // Because it's currently not possible to use type parameters
         // in const expressions (see #![feature(const_evaluatable_checked)]),
@@ -192,25 +191,23 @@ pub(crate) mod sha2_core {
     > State<W, T, BLOCKSIZE, OUTSIZE, N_CONSTS>
     {
         /// Increment the message length during processing of data.
-        pub(crate) fn increment_mlen(&mut self, length: &W) {
-            #[cfg(any(debug_assertions, test))]
-            debug_assert!(length.less_than_or_equal(W::MAX / W::from(8)));
-
+        pub(crate) fn increment_mlen(&mut self, length: &W) -> Result<(), UnknownCryptoError> {
             // Length in bits
-            let len: W = match length.checked_mul(W::from(8)) {
-                Some(bitlen) => bitlen,
-                // Should be impossible for a user to trigger, because update() processes
-                // in SHA(256/384/512)_BLOCKSIZE chunks.
-                None => unreachable!(),
+            // Overflow should be impossible for a user to trigger, because update() processes
+            // in SHA(256/384/512)_BLOCKSIZE chunks.
+            let len: W = length.checked_mul(W::from(8u8)).ok_or(UnknownCryptoError)?;
+
+            let [hi, lo] = self.message_len;
+            let (lo, was_overflow) = lo.overflowing_add(len);
+            let hi = if was_overflow {
+                // If this errors, then size limit is reached.
+                hi.checked_add(W::one()).ok_or(UnknownCryptoError)?
+            } else {
+                hi
             };
+            self.message_len = [hi, lo];
 
-            let (res, was_overflow) = self.message_len[1].overflowing_add(len);
-            self.message_len[1] = res;
-
-            if was_overflow {
-                // If this panics, then size limit is reached.
-                self.message_len[0] = self.message_len[0].checked_add(W::one()).unwrap();
-            }
+            Ok(())
         }
 
         #[allow(clippy::many_single_char_names)]
@@ -245,52 +242,64 @@ pub(crate) mod sha2_core {
         #[allow(clippy::many_single_char_names)]
         /// Process data in `self.buffer` or optionally `data`.
         pub(crate) fn process(&mut self, data: Option<&[u8]>) {
-            let mut w = [W::default(); N_CONSTS];
+            const { assert!(N_CONSTS >= 16 && N_CONSTS % 16 == 0) };
+
+            // Replace w[t-16] with w[t] for the given values of t (mod 16).
+            macro_rules! schedule {
+                ($w:ident, $($t:literal)+) => {$(
+                    $w[$t] = T::small_sigma_1($w[const { ($t + 14) % 16 }])
+                        .wrapping_add($w[const { ($t + 9) % 16 }])
+                        .wrapping_add(T::small_sigma_0($w[const { ($t + 1) % 16 }]))
+                        .wrapping_add($w[$t]);
+                )+};
+            }
+
+            let mut w = [W::default(); 16];
             // If `data.is_none()` then we want to process leftover data within `self.buffer`.
             match data {
                 Some(bytes) => {
                     debug_assert_eq!(bytes.len(), BLOCKSIZE);
-                    W::from_be_bytes(bytes, &mut w[..16]);
+                    W::from_be_bytes(bytes, &mut w);
                 }
-                None => W::from_be_bytes(&self.buffer, &mut w[..16]),
+                None => W::from_be_bytes(&self.buffer, &mut w),
             }
 
-            for t in 16..T::K.len() {
-                w[t] = T::small_sigma_1(w[t - 2])
-                    .wrapping_add(w[t - 7])
-                    .wrapping_add(T::small_sigma_0(w[t - 15]))
-                    .wrapping_add(w[t - 16]);
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.working_state;
+
+            for (iteration, k) in array_chunks::<_, 16>(&T::K).enumerate() {
+                if iteration > 0 {
+                    schedule!(w, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+                }
+
+                Self::compress(a, b, c, &mut d, e, f, g, &mut h, w[0], k[0]);
+                Self::compress(h, a, b, &mut c, d, e, f, &mut g, w[1], k[1]);
+                Self::compress(g, h, a, &mut b, c, d, e, &mut f, w[2], k[2]);
+                Self::compress(f, g, h, &mut a, b, c, d, &mut e, w[3], k[3]);
+                Self::compress(e, f, g, &mut h, a, b, c, &mut d, w[4], k[4]);
+                Self::compress(d, e, f, &mut g, h, a, b, &mut c, w[5], k[5]);
+                Self::compress(c, d, e, &mut f, g, h, a, &mut b, w[6], k[6]);
+                Self::compress(b, c, d, &mut e, f, g, h, &mut a, w[7], k[7]);
+                Self::compress(a, b, c, &mut d, e, f, g, &mut h, w[8], k[8]);
+                Self::compress(h, a, b, &mut c, d, e, f, &mut g, w[9], k[9]);
+                Self::compress(g, h, a, &mut b, c, d, e, &mut f, w[10], k[10]);
+                Self::compress(f, g, h, &mut a, b, c, d, &mut e, w[11], k[11]);
+                Self::compress(e, f, g, &mut h, a, b, c, &mut d, w[12], k[12]);
+                Self::compress(d, e, f, &mut g, h, a, b, &mut c, w[13], k[13]);
+                Self::compress(c, d, e, &mut f, g, h, a, &mut b, w[14], k[14]);
+                Self::compress(b, c, d, &mut e, f, g, h, &mut a, w[15], k[15]);
             }
 
-            let mut a = self.working_state[0];
-            let mut b = self.working_state[1];
-            let mut c = self.working_state[2];
-            let mut d = self.working_state[3];
-            let mut e = self.working_state[4];
-            let mut f = self.working_state[5];
-            let mut g = self.working_state[6];
-            let mut h = self.working_state[7];
-
-            let mut t = 0;
-            while t < T::K.len() {
-                Self::compress(a, b, c, &mut d, e, f, g, &mut h, w[t], T::K[t]); t += 1;
-                Self::compress(h, a, b, &mut c, d, e, f, &mut g, w[t], T::K[t]); t += 1;
-                Self::compress(g, h, a, &mut b, c, d, e, &mut f, w[t], T::K[t]); t += 1;
-                Self::compress(f, g, h, &mut a, b, c, d, &mut e, w[t], T::K[t]); t += 1;
-                Self::compress(e, f, g, &mut h, a, b, c, &mut d, w[t], T::K[t]); t += 1;
-                Self::compress(d, e, f, &mut g, h, a, b, &mut c, w[t], T::K[t]); t += 1;
-                Self::compress(c, d, e, &mut f, g, h, a, &mut b, w[t], T::K[t]); t += 1;
-                Self::compress(b, c, d, &mut e, f, g, h, &mut a, w[t], T::K[t]); t += 1;
+            for (state, word) in self.working_state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+                *state = state.wrapping_add(word);
             }
+        }
 
-            self.working_state[0] = self.working_state[0].wrapping_add(a);
-            self.working_state[1] = self.working_state[1].wrapping_add(b);
-            self.working_state[2] = self.working_state[2].wrapping_add(c);
-            self.working_state[3] = self.working_state[3].wrapping_add(d);
-            self.working_state[4] = self.working_state[4].wrapping_add(e);
-            self.working_state[5] = self.working_state[5].wrapping_add(f);
-            self.working_state[6] = self.working_state[6].wrapping_add(g);
-            self.working_state[7] = self.working_state[7].wrapping_add(h);
+        pub(crate) fn _from_block(block: &[u8; BLOCKSIZE]) -> Self {
+            let mut state = Self::_new();
+            state.process(Some(block));
+            state.message_len = [W::default(), T::BLOCK_BITS];
+
+            state
         }
 
         /// Initialize a new state.
@@ -328,18 +337,10 @@ pub(crate) mod sha2_core {
             if self.leftover != 0 {
                 debug_assert!(self.leftover <= BLOCKSIZE);
 
-                let mut want = BLOCKSIZE - self.leftover;
-                if want > bytes.len() {
-                    want = bytes.len();
-                }
-
-                for (idx, itm) in bytes.iter().enumerate().take(want) {
-                    self.buffer[self.leftover + idx] = *itm;
-                }
-
-                bytes = &bytes[want..];
-                self.leftover += want;
-                self.increment_mlen(&W::from(want));
+                let previous_leftover = self.leftover;
+                bytes = fill_buffer(&mut self.buffer, &mut self.leftover, bytes)?;
+                let consumed = self.leftover.wrapping_sub(previous_leftover);
+                self.increment_mlen(&W::try_from(consumed)?)?;
 
                 if self.leftover < BLOCKSIZE {
                     return Ok(());
@@ -349,17 +350,17 @@ pub(crate) mod sha2_core {
                 self.leftover = 0;
             }
 
-            while bytes.len() >= BLOCKSIZE {
-                self.process(Some(bytes[..BLOCKSIZE].as_ref()));
-                self.increment_mlen(&W::from(BLOCKSIZE));
-                bytes = &bytes[BLOCKSIZE..];
+            let blocks = bytes.as_chunks::<BLOCKSIZE>();
+            for block in blocks.0.iter() {
+                self.process(Some(block));
+                self.increment_mlen(&W::try_from(BLOCKSIZE)?)?;
             }
 
-            if !bytes.is_empty() {
+            let remainder = blocks.1;
+            if !remainder.is_empty() {
                 debug_assert_eq!(self.leftover, 0);
-                self.buffer[..bytes.len()].copy_from_slice(bytes);
-                self.leftover = bytes.len();
-                self.increment_mlen(&W::from(bytes.len()));
+                fill_buffer(&mut self.buffer, &mut self.leftover, remainder)?;
+                self.increment_mlen(&W::try_from(remainder.len())?)?;
             }
 
             Ok(())
@@ -377,29 +378,30 @@ pub(crate) mod sha2_core {
             // self.leftover should not be greater than SHA(256/384/512)_BLOCKSIZE
             // as that would have been processed in the update call
             debug_assert!(self.leftover < BLOCKSIZE);
-            self.buffer[self.leftover] = 0x80;
-            self.leftover += 1;
+            let available = pad_buffer(&mut self.buffer, self.leftover, 0x80)?;
 
-            for itm in self.buffer.iter_mut().skip(self.leftover) {
-                *itm = 0;
-            }
-
-            let lenpad = W::size_of();
             // Check for available space for length padding
-            if (BLOCKSIZE - self.leftover) < lenpad * 2 {
+            if available < const { size_of::<W>() * 2 } {
                 self.process(None);
-                for itm in self.buffer.iter_mut().take(self.leftover) {
-                    *itm = 0;
-                }
+                self.buffer.fill(0);
             }
 
-            self.message_len[0]
-                .as_be(&mut self.buffer[BLOCKSIZE - (lenpad * 2)..BLOCKSIZE - lenpad]);
-            self.message_len[1].as_be(&mut self.buffer[BLOCKSIZE - lenpad..BLOCKSIZE]);
+            // The message length is the last two words of the block.
+            for (dst, len) in self
+                .buffer
+                .rchunks_exact_mut(W::size_of())
+                .zip(self.message_len.iter().rev())
+            {
+                len.as_be(dst);
+            }
             self.process(None);
 
-            let to_use = OUTSIZE / W::size_of();
-            W::as_be_bytes(&self.working_state[..to_use], &mut dest[..OUTSIZE]);
+            let digest_words = self
+                .working_state
+                .get(..const { OUTSIZE / size_of::<W>() })
+                .ok_or(UnknownCryptoError)?;
+            let dest = dest.get_mut(..OUTSIZE).ok_or(UnknownCryptoError)?;
+            W::as_be_bytes(digest_words, dest);
 
             Ok(())
         }
@@ -408,9 +410,7 @@ pub(crate) mod sha2_core {
         /// Compare two Sha2 state objects to check if their fields
         /// are the same.
         pub(crate) fn compare_state_to_other(&self, other: &Self) {
-            for idx in 0..8 {
-                assert_eq!(self.working_state[idx], other.working_state[idx]);
-            }
+            assert_eq!(self.working_state, other.working_state);
             assert_eq!(self.buffer, other.buffer);
             assert_eq!(self.leftover, other.leftover);
             assert_eq!(self.message_len[0], other.message_len[0]);
@@ -421,7 +421,9 @@ pub(crate) mod sha2_core {
 }
 
 pub(crate) mod w32 {
-    use core::convert::{From, TryFrom, TryInto};
+    use crate::errors::UnknownCryptoError;
+    use crate::util::array_chunks;
+    use core::convert::{From, TryFrom};
     use core::ops::*;
     #[cfg(feature = "zeroize")]
     use zeroize::Zeroize;
@@ -460,10 +462,19 @@ pub(crate) mod w32 {
         }
     }
 
-    impl From<usize> for WordU32 {
-        fn from(value: usize) -> Self {
-            // NOTE: Should never panic
-            Self(u32::try_from(value).unwrap())
+    impl TryFrom<usize> for WordU32 {
+        type Error = UnknownCryptoError;
+
+        fn try_from(value: usize) -> Result<Self, Self::Error> {
+            u32::try_from(value)
+                .map(Self)
+                .map_err(|_| UnknownCryptoError)
+        }
+    }
+
+    impl From<u8> for WordU32 {
+        fn from(value: u8) -> Self {
+            Self(u32::from(value))
         }
     }
 
@@ -473,25 +484,18 @@ pub(crate) mod w32 {
         }
     }
 
-    impl Div<Self> for WordU32 {
-        type Output = Self;
-
-        fn div(self, rhs: Self) -> Self::Output {
-            Self(self.0 / rhs.0)
-        }
-    }
-
     impl Shr<WordU32> for WordU32 {
         type Output = Self;
 
         fn shr(self, Self(rhs): Self) -> Self::Output {
             let Self(lhs) = self;
-            Self(lhs >> rhs)
+            debug_assert!(rhs < 32);
+            Self(lhs.wrapping_shr(rhs))
         }
     }
 
     impl super::sha2_core::Word for WordU32 {
-        #[cfg(any(debug_assertions, test))]
+        #[cfg(test)]
         const MAX: Self = Self(u32::MAX);
 
         #[inline]
@@ -538,13 +542,8 @@ pub(crate) mod w32 {
         }
 
         #[inline]
-        fn from_be(src: &[u8]) -> Self {
-            Self(u32::from_be_bytes(src.try_into().unwrap()))
-        }
-
-        #[inline]
         fn as_be_bytes(src: &[Self], dest: &mut [u8]) {
-            debug_assert_eq!(dest.len(), src.len() * Self::size_of());
+            debug_assert_eq!(dest.len(), size_of_val(src));
             for (src_elem, dst_chunk) in src.iter().zip(dest.chunks_exact_mut(Self::size_of())) {
                 src_elem.as_be(dst_chunk);
             }
@@ -552,21 +551,18 @@ pub(crate) mod w32 {
 
         #[inline]
         fn from_be_bytes(src: &[u8], dest: &mut [Self]) {
-            debug_assert_eq!(dest.len(), src.len() / Self::size_of());
-            for (src_chunk, dst_elem) in src.chunks_exact(Self::size_of()).zip(dest.iter_mut()) {
-                *dst_elem = Self::from_be(src_chunk);
+            debug_assert_eq!(size_of_val(dest), src.len());
+            for (src_chunk, dst_elem) in array_chunks(src).zip(dest.iter_mut()) {
+                *dst_elem = Self(u32::from_be_bytes(*src_chunk));
             }
-        }
-
-        #[cfg(any(debug_assertions, test))]
-        fn less_than_or_equal(&self, rhs: Self) -> bool {
-            self.0 <= rhs.0
         }
     }
 }
 
 pub(crate) mod w64 {
-    use core::convert::{From, TryFrom, TryInto};
+    use crate::errors::UnknownCryptoError;
+    use crate::util::array_chunks;
+    use core::convert::{From, TryFrom};
     use core::ops::*;
     #[cfg(feature = "zeroize")]
     use zeroize::Zeroize;
@@ -605,10 +601,19 @@ pub(crate) mod w64 {
         }
     }
 
-    impl From<usize> for WordU64 {
-        fn from(value: usize) -> Self {
-            // NOTE: Should never panic
-            Self(u64::try_from(value).unwrap())
+    impl TryFrom<usize> for WordU64 {
+        type Error = UnknownCryptoError;
+
+        fn try_from(value: usize) -> Result<Self, Self::Error> {
+            u64::try_from(value)
+                .map(Self)
+                .map_err(|_| UnknownCryptoError)
+        }
+    }
+
+    impl From<u8> for WordU64 {
+        fn from(value: u8) -> Self {
+            Self(u64::from(value))
         }
     }
 
@@ -618,25 +623,18 @@ pub(crate) mod w64 {
         }
     }
 
-    impl Div<Self> for WordU64 {
-        type Output = Self;
-
-        fn div(self, rhs: Self) -> Self::Output {
-            Self(self.0 / rhs.0)
-        }
-    }
-
     impl Shr<WordU64> for WordU64 {
         type Output = Self;
 
         fn shr(self, Self(rhs): Self) -> Self::Output {
             let Self(lhs) = self;
-            Self(lhs >> rhs)
+            debug_assert!(rhs < 64);
+            Self(lhs.wrapping_shr(rhs as u32))
         }
     }
 
     impl super::sha2_core::Word for WordU64 {
-        #[cfg(any(debug_assertions, test))]
+        #[cfg(test)]
         const MAX: Self = Self(u64::MAX);
 
         #[inline]
@@ -683,13 +681,8 @@ pub(crate) mod w64 {
         }
 
         #[inline]
-        fn from_be(src: &[u8]) -> Self {
-            Self(u64::from_be_bytes(src.try_into().unwrap()))
-        }
-
-        #[inline]
         fn as_be_bytes(src: &[Self], dest: &mut [u8]) {
-            debug_assert_eq!(dest.len(), src.len() * Self::size_of());
+            debug_assert_eq!(dest.len(), size_of_val(src));
             for (src_elem, dst_chunk) in src.iter().zip(dest.chunks_exact_mut(Self::size_of())) {
                 src_elem.as_be(dst_chunk);
             }
@@ -697,15 +690,10 @@ pub(crate) mod w64 {
 
         #[inline]
         fn from_be_bytes(src: &[u8], dest: &mut [Self]) {
-            debug_assert_eq!(dest.len(), src.len() / Self::size_of());
-            for (src_chunk, dst_elem) in src.chunks_exact(Self::size_of()).zip(dest.iter_mut()) {
-                *dst_elem = Self::from_be(src_chunk);
+            debug_assert_eq!(size_of_val(dest), src.len());
+            for (src_chunk, dst_elem) in array_chunks(src).zip(dest.iter_mut()) {
+                *dst_elem = Self(u64::from_be_bytes(*src_chunk));
             }
-        }
-
-        #[cfg(any(debug_assertions, test))]
-        fn less_than_or_equal(&self, rhs: Self) -> bool {
-            self.0 <= rhs.0
         }
     }
 }
@@ -717,13 +705,12 @@ mod test_word {
     use super::w64::WordU64;
 
     #[test]
-    #[should_panic]
     #[cfg(target_pointer_width = "64")]
     // We can only test this on 64-bit platforms.
     // On 32-bit platforms, due to the on-by-default #[deny(arithmetic_overflow)]
-    // this won't compile because of `(u32::MAX as usize) + 1)`, not the from call.
-    fn w32_panic_on_above_from() {
-        let _ = WordU32::from((u32::MAX as usize) + 1);
+    // this won't compile because of `(u32::MAX as usize) + 1)`, not the try_from call.
+    fn w32_err_on_above_try_from() {
+        assert!(WordU32::try_from((u32::MAX as usize) + 1).is_err());
     }
 
     #[test]
@@ -740,8 +727,8 @@ mod test_word {
 
     #[test]
     fn equiv_one() {
-        assert_eq!(WordU32::one(), WordU32::from(1usize));
-        assert_eq!(WordU64::one(), WordU64::from(1usize));
+        assert_eq!(WordU32::one(), WordU32::from(1u32));
+        assert_eq!(WordU64::one(), WordU64::from(1u64));
     }
 
     #[test]
@@ -928,9 +915,8 @@ mod test_word {
             if (w32n1 & w32n2).0 != n1 & n2  { return false; }
             if (w32n1 ^ w32n2).0 != n1 ^ n2  { return false; }
             // Test only specific values used with Shr (in sigma functions)
-            if (w32n1 >> WordU32::from(10usize)).0 != n1 >> 10 { return false; }
-            if (w32n1 >> WordU32::from(3usize)).0 != n1 >> 3  { return false; }
-            if w32n2.0 != 0 && ((w32n1 / w32n2).0 != n1 / n2) { return false }
+            if (w32n1 >> WordU32::from(10u32)).0 != n1 >> 10 { return false; }
+            if (w32n1 >> WordU32::from(3u32)).0 != n1 >> 3  { return false; }
 
             // WordU64
             let w64m1 = WordU64::from(m1);
@@ -940,9 +926,8 @@ mod test_word {
             if (w64m1 & w64m2).0 != m1 & m2  { return false; }
             if (w64m1 ^ w64m2).0 != m1 ^ m2  { return false; }
             // Test only specific values used with Shr (in sigma functions)
-            if (w64m1 >> WordU64::from(7usize)).0 != m1 >> 7 { return false; }
-            if (w64m1 >> WordU64::from(6usize)).0 != m1 >> 6 { return false; }
-            if w64m2.0 != 0 && ((w64m1 / w64m2).0 != m1 / m2) { return false }
+            if (w64m1 >> WordU64::from(7u64)).0 != m1 >> 7 { return false; }
+            if (w64m1 >> WordU64::from(6u64)).0 != m1 >> 6 { return false; }
 
             true
         }
@@ -1051,22 +1036,6 @@ mod test_word {
 
             if w32n.0 != u32::from_be_bytes(dest32) { return false; }
             if w64m.0 != u64::from_be_bytes(dest64) { return false; }
-
-            true
-        }
-
-        #[cfg(debug_assertions)]
-        #[quickcheck]
-        #[rustfmt::skip]
-        /// Word::less_than_or_equal() is only used for debug_assertions.
-        fn equiv_less_than_or_equal(n1: u32, n2: u32, m1: u64, m2: u64) -> bool {
-            let w32n1 = WordU32::from(n1);
-            let w32n2 = WordU32::from(n2);
-            let w64m1 = WordU64::from(m1);
-            let w64m2 = WordU64::from(m2);
-
-            if w32n1.less_than_or_equal(w32n2) != (n1 <= n2) { return false; }
-            if w64m1.less_than_or_equal(w64m2) != (m1 <= m2) { return false; }
 
             true
         }

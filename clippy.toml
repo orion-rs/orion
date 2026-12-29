@@ -14,6 +14,8 @@ arithmetic-side-effects-allowed = [
     "hazardous::dsa::ml_dsa::internal::fe::RingElementNTT",
     "hazardous::dsa::ml_dsa::internal::fe::Vector",
     "hazardous::dsa::ml_dsa::internal::fe::VectorNTT",
+    "hazardous::hash::sha2::w32::WordU32",
+    "hazardous::hash::sha2::w64::WordU64",
     
     # NOTE: 
     # Relates to uses of impl Add,Sub,Mul, etc.

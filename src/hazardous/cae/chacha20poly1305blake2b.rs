@@ -154,31 +154,26 @@ pub fn seal(
         return Err(UnknownCryptoError);
     }
 
-    match plaintext.len().checked_add(TAG_SIZE) {
-        Some(out_min_len) => {
-            if dst_out.len() < out_min_len {
-                return Err(UnknownCryptoError);
-            }
-        }
-        None => return Err(UnknownCryptoError),
-    };
+    let out_len = plaintext
+        .len()
+        .checked_add(TAG_SIZE)
+        .ok_or(UnknownCryptoError)?;
+    let dst_out = dst_out.get_mut(..out_len).ok_or(UnknownCryptoError)?;
 
-    ChaCha20Poly1305::seal(
-        secret_key,
-        nonce,
-        plaintext,
-        Some(ad),
-        &mut dst_out[..plaintext.len() + POLY1305_OUTSIZE],
-    )?;
+    ChaCha20Poly1305::seal(secret_key, nonce, plaintext, Some(ad), dst_out)?;
+
+    let (_, dst_tag) = dst_out
+        .split_last_chunk_mut::<TAG_SIZE>()
+        .ok_or(UnknownCryptoError)?;
 
     let mut blake2b = Blake2b::new(32)?;
     blake2b.update(secret_key.unprotected_as_ref())?;
     blake2b.update(nonce.as_ref())?;
     blake2b.update(ad)?;
-    blake2b.update(&dst_out[plaintext.len()..plaintext.len() + POLY1305_OUTSIZE])?;
+    blake2b.update(&dst_tag[..POLY1305_OUTSIZE])?;
     let tag = blake2b.finalize()?;
 
-    dst_out[plaintext.len()..plaintext.len() + TAG_SIZE].copy_from_slice(tag.as_ref());
+    dst_tag.copy_from_slice(tag.as_ref());
 
     Ok(())
 }
@@ -200,12 +195,12 @@ pub fn open(
     if u64::try_from(ad.len()).map_err(|_| UnknownCryptoError)? > A_MAX {
         return Err(UnknownCryptoError);
     }
-    if ciphertext_with_tag.len() < TAG_SIZE {
-        return Err(UnknownCryptoError);
-    }
-    if dst_out.len() < ciphertext_with_tag.len() - TAG_SIZE {
-        return Err(UnknownCryptoError);
-    }
+    let (ciphertext, tag) = ciphertext_with_tag
+        .split_last_chunk::<TAG_SIZE>()
+        .ok_or(UnknownCryptoError)?;
+    let dst_plaintext = dst_out
+        .get_mut(..ciphertext.len())
+        .ok_or(UnknownCryptoError)?;
 
     let mut blake2b = Blake2b::new(32)?;
     blake2b.update(secret_key.unprotected_as_ref())?;
@@ -215,24 +210,16 @@ pub fn open(
     let mut dec_ctx = ChaCha20::new(secret_key, nonce);
     let mut auth_ctx = ChaCha20Poly1305::poly1305_init(&mut dec_ctx);
 
-    let ciphertext_len = ciphertext_with_tag.len() - TAG_SIZE;
-    ChaCha20Poly1305::process_authentication(
-        &mut auth_ctx,
-        ad,
-        &ciphertext_with_tag[..ciphertext_len],
-    )?;
+    ChaCha20Poly1305::process_authentication(&mut auth_ctx, ad, ciphertext)?;
 
     blake2b.update(auth_ctx.finalize()?.unprotected_as_ref())?;
 
-    util::secure_cmp(
-        blake2b.finalize()?.as_ref(),
-        &ciphertext_with_tag[ciphertext_len..],
-    )?;
+    util::secure_cmp(blake2b.finalize()?.as_ref(), tag)?;
 
     debug_assert_eq!(dec_ctx.position(), ENC_CTR);
-    if ciphertext_len != 0 {
-        dst_out[..ciphertext_len].copy_from_slice(&ciphertext_with_tag[..ciphertext_len]);
-        dec_ctx.xor_keystream_into(&mut dst_out[..ciphertext_len])?;
+    if !ciphertext.is_empty() {
+        dst_plaintext.copy_from_slice(ciphertext);
+        dec_ctx.xor_keystream_into(dst_plaintext)?;
     }
 
     Ok(())

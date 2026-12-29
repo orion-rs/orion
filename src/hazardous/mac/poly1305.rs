@@ -332,12 +332,12 @@ impl Poly1305 {
             return Ok(());
         }
 
-        let mut blocksize_iter = data.chunks_exact(POLY1305_BLOCKSIZE);
-        for block in &mut blocksize_iter {
+        let blocksize_iter = data.as_chunks::<POLY1305_BLOCKSIZE>();
+        for block in blocksize_iter.0.iter() {
             self.process_block(block)?;
         }
 
-        let remaining = blocksize_iter.remainder();
+        let remaining = blocksize_iter.1;
         if !remaining.is_empty() {
             let mut pad = [0u8; POLY1305_BLOCKSIZE];
             fill_buffer(&mut pad, &mut 0, remaining)?;
@@ -382,13 +382,13 @@ impl Poly1305 {
             self.leftover = 0;
         }
 
-        let mut blocks = bytes.chunks_exact(POLY1305_BLOCKSIZE);
-        for block in blocks.by_ref() {
+        let blocks = bytes.as_chunks::<POLY1305_BLOCKSIZE>();
+        for block in blocks.0.iter() {
             self.process_block(block)?;
         }
 
         debug_assert_eq!(self.leftover, 0);
-        fill_buffer(&mut self.buffer, &mut self.leftover, blocks.remainder())?;
+        fill_buffer(&mut self.buffer, &mut self.leftover, blocks.1)?;
 
         Ok(())
     }

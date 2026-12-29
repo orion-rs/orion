@@ -125,21 +125,25 @@ pub fn open(
     secret_key: &SecretKey,
     ciphertext_with_tag_and_nonce: &[u8],
 ) -> Result<Vec<u8>, UnknownCryptoError> {
+    let (nonce, ciphertext_with_tag) = ciphertext_with_tag_and_nonce
+        .split_first_chunk::<XCHACHA_NONCESIZE>()
+        .ok_or(UnknownCryptoError)?;
+    let plaintext_len = ciphertext_with_tag
+        .len()
+        .checked_sub(POLY1305_OUTSIZE)
+        .ok_or(UnknownCryptoError)?;
+
     // Avoid empty ciphertexts
-    if ciphertext_with_tag_and_nonce.len() <= (XCHACHA_NONCESIZE + POLY1305_OUTSIZE) {
+    if plaintext_len == 0 {
         return Err(UnknownCryptoError);
     }
 
-    let mut dst_out =
-        vec![0u8; ciphertext_with_tag_and_nonce.len() - (XCHACHA_NONCESIZE + POLY1305_OUTSIZE)];
+    let mut dst_out = vec![0u8; plaintext_len];
 
-    let (nonce, cttag) = ciphertext_with_tag_and_nonce
-        .split_first_chunk::<XCHACHA_NONCESIZE>()
-        .ok_or(UnknownCryptoError)?;
     aead::xchacha20poly1305::XChaCha20Poly1305::open(
         &XChaCha20Key::try_from(secret_key.unprotected_as_ref())?,
-        &Nonce::from(*nonce),
-        cttag,
+        &Nonce::try_from(nonce)?,
+        ciphertext_with_tag,
         None,
         &mut dst_out,
     )?;

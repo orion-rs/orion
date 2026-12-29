@@ -549,15 +549,15 @@ impl ChaCha20 {
             self.blockoffset = (offset.wrapping_add(want) % CHACHA_BLOCKSIZE) as u8;
         }
 
-        let mut blocks = bytes.chunks_exact_mut(CHACHA_BLOCKSIZE);
-        for block in blocks.by_ref() {
+        let blocks = bytes.as_chunks_mut::<CHACHA_BLOCKSIZE>();
+        for block in blocks.0.iter_mut() {
             self.next_producible()?;
 
             self.keystream_block();
             xor_slices(&self.keystreamblock, block);
         }
 
-        let last = blocks.into_remainder();
+        let last = blocks.1;
         if !last.is_empty() {
             debug_assert!(last.len() < CHACHA_BLOCKSIZE);
             self.next_producible()?;

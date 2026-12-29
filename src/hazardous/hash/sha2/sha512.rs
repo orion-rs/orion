@@ -125,6 +125,8 @@ impl Variant<WordU64, N_CONSTS> for V512 {
             WordU64(0x4cc5d4becb3e42b6), WordU64(0x597f299cfc657e2a), WordU64(0x5fcb6fab3ad6faec), WordU64(0x6c44198c4a475817),
         ];
 
+    const BLOCK_BITS: WordU64 = WordU64(1024);
+
     #[rustfmt::skip]
     #[allow(clippy::unreadable_literal)]
     /// The SHA512 initial hash value H(0) as defined in FIPS 180-4.
@@ -208,16 +210,15 @@ impl Sha512 {
     }
 }
 
-impl crate::hazardous::mac::hmac::HmacHashFunction for Sha512 {
-    /// The blocksize of the hash function.
-    const _BLOCKSIZE: usize = SHA512_BLOCKSIZE;
-
+impl crate::hazardous::mac::hmac::HmacHashFunction<{ SHA512_BLOCKSIZE }> for Sha512 {
     /// The output size of the hash function.
     const _OUTSIZE: usize = SHA512_OUTSIZE;
 
-    /// Create a new instance of the hash function.
-    fn _new() -> Self {
-        Self::new()
+    /// Create a new instance of the hash function, that has processed `block`.
+    fn _from_block(block: &[u8; SHA512_BLOCKSIZE]) -> Self {
+        Self {
+            _state: State::_from_block(block),
+        }
     }
 
     /// Update the internal state with `data`.
@@ -420,32 +421,40 @@ mod private {
         fn test_mlen_increase_values() {
             let mut context = Sha512::default();
 
-            context._state.increment_mlen(&WordU64::from(1u64));
+            context._state.increment_mlen(&WordU64::from(1u64)).unwrap();
             assert_eq!(context._state.message_len[0], WordU64::from(0u64));
             assert_eq!(context._state.message_len[1], WordU64::from(8u64));
 
-            context._state.increment_mlen(&WordU64::from(17u64));
+            context
+                ._state
+                .increment_mlen(&WordU64::from(17u64))
+                .unwrap();
             assert_eq!(context._state.message_len[0], WordU64::from(0u64));
             assert_eq!(context._state.message_len[1], WordU64::from(144u64));
 
-            context._state.increment_mlen(&WordU64::from(12u64));
+            context
+                ._state
+                .increment_mlen(&WordU64::from(12u64))
+                .unwrap();
             assert_eq!(context._state.message_len[0], WordU64::from(0u64));
             assert_eq!(context._state.message_len[1], WordU64::from(240u64));
 
             // Overflow
-            context._state.increment_mlen(&WordU64::from(u64::MAX / 8));
+            context
+                ._state
+                .increment_mlen(&WordU64::from(u64::MAX / 8))
+                .unwrap();
             assert_eq!(context._state.message_len[0], WordU64::from(1u64));
             assert_eq!(context._state.message_len[1], WordU64::from(232u64));
         }
 
         #[test]
-        #[should_panic]
-        fn test_panic_on_second_overflow() {
+        fn test_err_on_second_overflow() {
             let mut context = Sha512::default();
             context._state.message_len = [WordU64::MAX, WordU64::from(u64::MAX - 7)];
             // u64::MAX - 7, to leave so that the length represented
             // in bites should overflow by exactly one.
-            context._state.increment_mlen(&WordU64::from(1u64));
+            assert!(context._state.increment_mlen(&WordU64::from(1u64)).is_err());
         }
     }
 }

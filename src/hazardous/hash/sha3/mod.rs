@@ -39,7 +39,7 @@ pub mod shake128;
 pub mod shake256;
 
 use crate::errors::UnknownCryptoError;
-use crate::util::{array_chunks, drain_buffer, fill_buffer, pad_buffer};
+use crate::util::{array_chunks, array_chunks_mut, drain_buffer, fill_buffer, pad_buffer};
 use core::fmt::Debug;
 #[cfg(feature = "zeroize")]
 use zeroize::Zeroize;
@@ -492,12 +492,12 @@ impl<const RATE: usize> Sha3<RATE> {
             self.leftover = 0;
         }
 
-        let mut blocks = bytes.chunks_exact(RATE);
-        for block in blocks.by_ref() {
+        let blocks = bytes.as_chunks::<RATE>();
+        for block in blocks.0.iter() {
             self.process_block(Some(block));
         }
 
-        let remainder = blocks.remainder();
+        let remainder = blocks.1;
         if !remainder.is_empty() {
             debug_assert_eq!(self.leftover, 0);
             fill_buffer(&mut self.buffer, &mut self.leftover, remainder)?;
@@ -608,10 +608,9 @@ impl<const RATE: usize> Shake<RATE> {
     /// Serialize internal Keccak state into bytes for `self.buffer`.
     fn state_to_buffer(&mut self) {
         // Let `self.buffer` now hold the state bytes we can squeeze out.
-        for (buf_chunk, state_value) in self
-            .buffer
-            .chunks_exact_mut(size_of::<u64>())
-            .zip(self.state.iter().copied())
+        for (buf_chunk, state_value) in
+            array_chunks_mut::<_, { size_of::<u64>() }>(&mut self.buffer)
+                .zip(self.state.iter().copied())
         {
             buf_chunk.copy_from_slice(&state_value.to_le_bytes());
         }
@@ -686,12 +685,12 @@ impl<const RATE: usize> Shake<RATE> {
             self.until_absorb = 0;
         }
 
-        let mut blocks = bytes.chunks_exact(RATE);
-        for block in blocks.by_ref() {
+        let blocks = bytes.as_chunks::<RATE>();
+        for block in blocks.0.iter() {
             self.process_block(Some(block));
         }
 
-        let remainder = blocks.remainder();
+        let remainder = blocks.1;
         if !remainder.is_empty() {
             debug_assert_eq!(self.until_absorb, 0);
             fill_buffer(&mut self.buffer, &mut self.until_absorb, remainder)?;

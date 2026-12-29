@@ -67,15 +67,12 @@ use crate::errors::UnknownCryptoError;
 use zeroize::Zeroize;
 
 /// A trait used to define a cryptographic hash function used by HMAC.
-pub(crate) trait HmacHashFunction: Clone {
-    /// The blocksize of the hash function.
-    const _BLOCKSIZE: usize;
-
+pub(crate) trait HmacHashFunction<const BLOCKSIZE: usize>: Clone {
     /// The output size of the hash function.
     const _OUTSIZE: usize;
 
-    /// Create a new instance of the hash function.
-    fn _new() -> Self;
+    /// Create a new instance of the hash function, that has processed `block`.
+    fn _from_block(block: &[u8; BLOCKSIZE]) -> Self;
 
     /// Update the internal state with `data`.
     fn _update(&mut self, data: &[u8]) -> Result<(), UnknownCryptoError>;
@@ -120,14 +117,16 @@ const IPAD: u8 = 0x36;
 const OPAD: u8 = 0x5C;
 
 #[derive(Clone)]
-pub(crate) struct Hmac<S: HmacHashFunction, const BLOCKSIZE: usize> {
+pub(crate) struct Hmac<S: HmacHashFunction<BLOCKSIZE>, const BLOCKSIZE: usize> {
     working_hasher: S,
     opad_hasher: S,
     ipad_hasher: S,
     is_finalized: bool,
 }
 
-impl<S: HmacHashFunction, const BLOCKSIZE: usize> core::fmt::Debug for Hmac<S, BLOCKSIZE> {
+impl<S: HmacHashFunction<BLOCKSIZE>, const BLOCKSIZE: usize> core::fmt::Debug
+    for Hmac<S, BLOCKSIZE>
+{
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
@@ -137,48 +136,57 @@ impl<S: HmacHashFunction, const BLOCKSIZE: usize> core::fmt::Debug for Hmac<S, B
     }
 }
 
-impl<S: HmacHashFunction, const BLOCKSIZE: usize> Hmac<S, BLOCKSIZE> {
+impl<S: HmacHashFunction<BLOCKSIZE>, const BLOCKSIZE: usize> Hmac<S, BLOCKSIZE> {
     /// Construct a state from a `secret_key`. The `secret_key` may be pre-padded or not.
     ///
     /// Ref: https://brycx.github.io/2018/08/06/hmac-and-precomputation-optimization.html
     fn _new(secret_key: &[u8]) -> Result<Self, UnknownCryptoError> {
-        debug_assert_eq!(S::_BLOCKSIZE, BLOCKSIZE);
-        let mut ipad = [IPAD; BLOCKSIZE];
+        let mut padded_key = [0u8; BLOCKSIZE];
 
         if secret_key.len() > BLOCKSIZE {
             // SK is NOT pre-padded.
             debug_assert!(BLOCKSIZE > S::_OUTSIZE);
-            S::_digest(secret_key, &mut ipad[..S::_OUTSIZE])?;
-            for elem in ipad.iter_mut().take(S::_OUTSIZE) {
-                *elem ^= IPAD;
-            }
+            let digest = padded_key
+                .get_mut(..S::_OUTSIZE)
+                .ok_or(UnknownCryptoError)?;
+            S::_digest(secret_key, digest)?;
         } else {
             // SK has been pre-padded or SK.len() <= BLOCKSIZE.
-            // Because 0x00 xor IPAD = IPAD, the existence of padding bytes (0x00)
-            // within SK, during this operation, is inconsequential.
-            xor_slices!(secret_key, &mut ipad);
+            // Any missing padding bytes (0x00) are already present in `padded_key`.
+            xor_slices!(secret_key, padded_key);
         }
 
-        let mut ih = S::_new();
-        ih._update(&ipad)?;
+        let state = Self::_from_padded_key(&padded_key);
+
+        #[cfg(feature = "zeroize")]
+        padded_key.iter_mut().zeroize();
+
+        Ok(state)
+    }
+
+    /// Construct a state from a `padded_key`, that has been padded to the blocksize.
+    fn _from_padded_key(padded_key: &[u8; BLOCKSIZE]) -> Self {
+        let mut ipad = [IPAD; BLOCKSIZE];
+        xor_slices!(padded_key, ipad);
+
+        let ih = S::_from_block(&ipad);
 
         // Transform ipad into OPAD xor SK
         for elem in ipad.iter_mut() {
             *elem ^= IPAD ^ OPAD;
         }
 
-        let mut oh = S::_new();
-        oh._update(&ipad)?;
+        let oh = S::_from_block(&ipad);
 
         #[cfg(feature = "zeroize")]
         ipad.iter_mut().zeroize();
 
-        Ok(Self {
+        Self {
             working_hasher: ih.clone(),
             opad_hasher: oh,
             ipad_hasher: ih,
             is_finalized: false,
-        })
+        }
     }
 
     fn _update(&mut self, data: &[u8]) -> Result<(), UnknownCryptoError> {
@@ -252,7 +260,10 @@ pub mod sha256 {
             if bytes.len() > sha256::SHA256_BLOCKSIZE {
                 Sha256::_digest(bytes, &mut data.bytes[..sha256::SHA256_OUTSIZE])?;
             } else {
-                data.bytes[..bytes.len()].copy_from_slice(bytes);
+                data.bytes
+                    .get_mut(..bytes.len())
+                    .ok_or(UnknownCryptoError)?
+                    .copy_from_slice(bytes);
             }
 
             Ok(data)
@@ -340,8 +351,10 @@ pub mod sha256 {
         #[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
         /// Initialize `HmacSha256` struct with a given key.
         pub fn new(secret_key: &SecretKey) -> Self {
-            // NOTE: `secret_key` has been pre-padded so .unwrap() is OK.
-            Self::_new(secret_key.unprotected_as_ref()).unwrap()
+            // NOTE: `secret_key` has been pre-padded.
+            Self {
+                _state: Hmac::_from_padded_key(&secret_key.data.bytes),
+            }
         }
 
         /// Reset to `new()` state.
@@ -599,7 +612,10 @@ pub mod sha384 {
             if bytes.len() > sha384::SHA384_BLOCKSIZE {
                 Sha384::_digest(bytes, &mut data.bytes[..sha384::SHA384_OUTSIZE])?;
             } else {
-                data.bytes[..bytes.len()].copy_from_slice(bytes);
+                data.bytes
+                    .get_mut(..bytes.len())
+                    .ok_or(UnknownCryptoError)?
+                    .copy_from_slice(bytes);
             }
 
             Ok(data)
@@ -688,8 +704,10 @@ pub mod sha384 {
         #[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
         /// Initialize `HmacSha384` struct with a given key.
         pub fn new(secret_key: &SecretKey) -> Self {
-            // NOTE: `secret_key` has been pre-padded so .unwrap() is OK.
-            Self::_new(secret_key.unprotected_as_ref()).unwrap()
+            // NOTE: `secret_key` has been pre-padded.
+            Self {
+                _state: Hmac::_from_padded_key(&secret_key.data.bytes),
+            }
         }
 
         /// Reset to `new()` state.
@@ -947,7 +965,10 @@ pub mod sha512 {
             if bytes.len() > sha512::SHA512_BLOCKSIZE {
                 Sha512::_digest(bytes, &mut data.bytes[..sha512::SHA512_OUTSIZE])?;
             } else {
-                data.bytes[..bytes.len()].copy_from_slice(bytes);
+                data.bytes
+                    .get_mut(..bytes.len())
+                    .ok_or(UnknownCryptoError)?
+                    .copy_from_slice(bytes);
             }
 
             Ok(data)
@@ -1035,8 +1056,10 @@ pub mod sha512 {
         #[must_use = "SECURITY WARNING: Ignoring a Result can have real security implications."]
         /// Initialize `HmacSha512` struct with a given key.
         pub fn new(secret_key: &SecretKey) -> Self {
-            // NOTE: `secret_key` has been pre-padded so .unwrap() is OK.
-            Self::_new(secret_key.unprotected_as_ref()).unwrap()
+            // NOTE: `secret_key` has been pre-padded.
+            Self {
+                _state: Hmac::_from_padded_key(&secret_key.data.bytes),
+            }
         }
 
         /// Reset to `new()` state.

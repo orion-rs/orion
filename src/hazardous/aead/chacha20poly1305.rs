@@ -320,10 +320,10 @@ impl ChaCha20Poly1305 {
                 if clen > P_MAX {
                     return Err(UnknownCryptoError);
                 }
-                if let Some(min_out_len) = plaintext.len().checked_add(POLY1305_OUTSIZE) {
-                    if min_out_len > dst_out.len() {
-                        return Err(UnknownCryptoError);
-                    }
+                if let Some(min_out_len) = plaintext.len().checked_add(POLY1305_OUTSIZE)
+                    && min_out_len > dst_out.len()
+                {
+                    return Err(UnknownCryptoError);
                 }
 
                 (alen, clen)
