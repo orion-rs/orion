@@ -247,9 +247,9 @@ pub(crate) mod sha2_core {
             // Replace w[t-16] with w[t] for the given values of t (mod 16).
             macro_rules! schedule {
                 ($w:ident, $($t:literal)+) => {$(
-                    $w[$t] = T::small_sigma_1($w[const { ($t + 14) % 16 }])
-                        .wrapping_add($w[const { ($t + 9) % 16 }])
-                        .wrapping_add(T::small_sigma_0($w[const { ($t + 1) % 16 }]))
+                    $w[$t] = T::small_sigma_1($w[($t + 14) % 16])
+                        .wrapping_add($w[($t + 9) % 16])
+                        .wrapping_add(T::small_sigma_0($w[($t + 1) % 16]))
                         .wrapping_add($w[$t]);
                 )+};
             }

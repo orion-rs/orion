@@ -135,7 +135,9 @@ impl ChaCha20Key {
     /// Used in HPKE generics to avoid relying on nightly const generics.
     pub(crate) const fn zero() -> Secret<Self> {
         Secret {
-            data: ByteArrayData::<CHACHA_KEYSIZE> { bytes: [0u8; _] },
+            data: ByteArrayData::<CHACHA_KEYSIZE> {
+                bytes: [0u8; CHACHA_KEYSIZE],
+            },
             _spec: PhantomData,
         }
     }
@@ -175,7 +177,9 @@ impl ChaCha20Nonce {
     /// Used in HPKE generics to avoid relyign on nightly const generics.
     pub(crate) const fn zero() -> Public<Self> {
         Public {
-            data: ByteArrayData::<IETF_CHACHA_NONCESIZE> { bytes: [0u8; _] },
+            data: ByteArrayData::<IETF_CHACHA_NONCESIZE> {
+                bytes: [0u8; IETF_CHACHA_NONCESIZE],
+            },
             _spec: PhantomData,
         }
     }
