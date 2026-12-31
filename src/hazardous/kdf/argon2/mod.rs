@@ -1113,6 +1113,7 @@ mod public {
         fn test_get_cost_params() {
             let valid = "$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
             let hash = PasswordHash::try_from(valid).unwrap();
+            assert_eq!(PasswordHash::from_str(valid).unwrap(), hash);
             let costp = hash.cost_params();
             assert_eq!(CostParams::new(3, 65536, 1).unwrap(), costp);
         }
@@ -1238,6 +1239,7 @@ mod public {
                 let encoded_hash = "$argon2i$v=19$m=65536,t=3,p=1$c29tZXNhbHRzb21lc2FsdA$fRsRY9PAt5H+qAKuXRzL0/6JbFShsCd62W5aHzESk/c";
 
                 let expected = PasswordHash::try_from(encoded_hash).unwrap();
+                assert_eq!(PasswordHash::from_str(encoded_hash).unwrap(), expected);
                 assert_eq!(expected.data.hash, &raw_hash[..]);
                 assert_eq!(
                     expected.unprotected_as_ref::<[u8]>(),

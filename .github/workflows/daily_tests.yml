@@ -32,7 +32,11 @@ jobs:
         run: rustup toolchain install "${TARGET_TOOLCHAIN}"
 
       - name: Run cargo test - debug
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
         run: cargo test --all-features
 
       - name: Run cargo test - release
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
         run: cargo test --release --all-features

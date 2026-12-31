@@ -644,6 +644,7 @@ impl Scrypt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::str::FromStr;
 
     #[cfg(all(feature = "serde", feature = "safe_api"))]
     mod test_serde_impls {
@@ -672,6 +673,7 @@ mod tests {
     fn test_get_cost_params() {
         let valid = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let hash = PasswordHash::try_from(valid).unwrap();
+        assert_eq!(PasswordHash::from_str(valid).unwrap(), hash);
         let costp = hash.cost_params();
         assert_eq!(CostParams::new(16, 8, 1).unwrap(), costp);
     }
@@ -871,6 +873,10 @@ mod tests {
             let hash = Scrypt::derive_key_encoded(b"password", b"salt", &cost, 32).unwrap();
             let parsed = PasswordHash::try_from(hash.unprotected_as_ref::<str>()).unwrap();
             assert_eq!(hash, parsed);
+            assert_eq!(
+                PasswordHash::from_str(hash.unprotected_as_ref::<str>()).unwrap(),
+                parsed
+            );
             assert!(Scrypt::verify_encoded(&parsed, b"password").is_ok());
 
             assert!(Scrypt::derive_key_encoded(b"password", b"", &cost, 32).is_err());
