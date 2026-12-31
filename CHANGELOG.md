@@ -1,6 +1,6 @@
 ### 0.18.3
 
-**Date:** TBD.
+**Date:** December 31, 2026.
 
 **Changelog:**
 - Bump MSRV to `1.88.0`

@@ -1,6 +1,6 @@
 [package]
 name = "orion"
-version = "0.18.2"
+version = "0.18.3"
 authors = ["brycx <brycx@protonmail.com>"]
 description = "Usable, easy and safe pure-Rust crypto"
 keywords = ["cryptography", "crypto", "signature", "pqc", "kem"]
