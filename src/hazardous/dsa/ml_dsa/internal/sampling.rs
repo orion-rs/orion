@@ -28,6 +28,7 @@ use crate::hazardous::dsa::ml_dsa::internal::fe::{
 };
 use crate::hazardous::hash::sha3::shake128::{SHAKE_128_RATE, Shake128};
 use crate::hazardous::hash::sha3::shake256::{SHAKE_256_RATE, Shake256};
+use crate::util::array_chunks;
 #[cfg(any(feature = "alloc", feature = "safe_api"))]
 use core::ops::Mul;
 
@@ -54,12 +55,14 @@ pub(crate) fn coeff_from_half_byte<P: MlDsaParameters>(b: u32) -> Option<FieldEl
         2 => {
             // (205 * b) >> 10 => floor(b/5)
             // b - 5 * floor(b/5) => b mod 5
-            let b_mod_5 = b - 5 * ((205 * b) >> 10);
+            let b_mod_5 = b.wrapping_sub((b.wrapping_mul(205) >> 10).wrapping_mul(5));
             (b < 15).then_some(FieldElement::new(conditional_sub_u32(
-                2 + DILITHIUM_Q - b_mod_5,
+                (2 + DILITHIUM_Q).wrapping_sub(b_mod_5),
             )))
         }
-        4 => (b < 9).then_some(FieldElement::new(conditional_sub_u32(4 + DILITHIUM_Q - b))),
+        4 => (b < 9).then_some(FieldElement::new(conditional_sub_u32(
+            (4 + DILITHIUM_Q).wrapping_sub(b),
+        ))),
         _ => unreachable!("incorrectly defined ML-DSA MlDsaParameters"),
     }
 }
@@ -73,29 +76,26 @@ pub fn sample_in_ball<P: MlDsaParameters>(seed: &[u8]) -> Result<RingElement, Un
     // Squeeze entire block (also done in ref impl) to save squeezes for better performance.
     let mut shake_block = [0u8; SHAKE_256_RATE];
     ctx.squeeze(&mut shake_block)?;
-    // SAFETY: Const-sized above to SHAKE_256_RATE.
-    let mut signs = u64::from_le_bytes(shake_block[..size_of::<u64>()].try_into().unwrap());
-    let mut blockpos = size_of::<u64>();
+    let (signs, unread) = shake_block.split_first_chunk().ok_or(UnknownCryptoError)?;
+    let mut signs = u64::from_le_bytes(*signs);
+    let mut unread = unread.iter();
 
-    for i in (256 - P::TAU)..256 {
-        let j: usize;
-        loop {
-            if blockpos == SHAKE_256_RATE {
-                ctx.squeeze(&mut shake_block)?;
-                blockpos = 0;
+    for i in const { 256 - P::TAU }..256 {
+        let j = loop {
+            match unread.next() {
+                Some(byte) if *byte <= i as u8 => break usize::from(*byte),
+                Some(_) => (),
+                None => {
+                    ctx.squeeze(&mut shake_block)?;
+                    unread = shake_block.iter();
+                }
             }
+        };
 
-            if shake_block[blockpos] <= i as u8 {
-                j = shake_block[blockpos] as usize;
-                blockpos += 1;
-                break;
-            }
-
-            blockpos += 1;
-        }
-
-        c[i] = c[j];
-        c[j] = FieldElement::new(1) - &FieldElement::new(2 * (signs & 1) as u32);
+        let coeff_j = *c.coefficients.get(j).ok_or(UnknownCryptoError)?;
+        *c.coefficients.get_mut(i).ok_or(UnknownCryptoError)? = coeff_j;
+        *c.coefficients.get_mut(j).ok_or(UnknownCryptoError)? =
+            FieldElement::new(1) - &FieldElement::new(((signs & 1) << 1) as u32);
 
         signs >>= 1;
     }
@@ -116,34 +116,56 @@ fn rej_ntt_poly(
     let mut g = shake.clone();
     g.absorb(&[j, i])?; // rho prime
 
-    let mut j = 0;
-
     // Squeeze entire block (also done in ref impl) to save squeezes for better performance.
     // Because SHAKE_128_RATE evenly divides the per-iter 3 pair sample, we can easily do it
     // here without buffering extra leftover.
     let mut shake_block = [0u8; SHAKE_128_RATE];
     debug_assert_eq!(SHAKE_128_RATE % 3, 0);
-    g.squeeze(&mut shake_block)?;
-    let mut blockpos = 0usize;
 
-    while j < 256 {
-        if blockpos == SHAKE_128_RATE {
-            g.squeeze(&mut shake_block)?;
-            blockpos = 0;
+    // The coefficients that have yet to be sampled.
+    let mut coefficients = out.coefficients.iter_mut();
+    while coefficients.len() > 0 {
+        g.squeeze(&mut shake_block)?;
+
+        for (sampled, coeff) in array_chunks(&shake_block)
+            .filter_map(|[b0, b1, b2]| coeff_from_three_bytes(*b0, *b1, *b2))
+            .zip(coefficients.by_ref())
+        {
+            *coeff = sampled;
         }
+    }
 
-        // Here again, the indices are safe due to SHAKE_128_RATE % 3 = 0.
-        debug_assert!(blockpos + 2 < SHAKE_128_RATE);
-        if let Some(coeff) = coeff_from_three_bytes(
-            shake_block[blockpos],
-            shake_block[blockpos + 1],
-            shake_block[blockpos + 2],
-        ) {
-            out[j] = coeff;
-            j += 1;
+    Ok(())
+}
+
+/// FIPS-204, Algorithm 31.
+///
+/// Shake256 ctx is passed pre-initialized with absorbed rho.
+fn rej_bounded_poly<P: MlDsaParameters>(
+    shake: &Shake256,
+    r: u16,
+    shake_block: &mut [u8],
+    out: &mut RingElement,
+) -> Result<(), UnknownCryptoError> {
+    debug_assert_eq!(shake_block.len(), SHAKE_256_RATE);
+
+    let mut h = shake.clone();
+    h.absorb(&r.to_le_bytes())?;
+
+    // The coefficients that have yet to be sampled.
+    let mut coefficients = out.coefficients.iter_mut();
+    while coefficients.len() > 0 {
+        // Squeeze entire block (also done in ref impl) to save squeezes for better performance.
+        h.squeeze(shake_block)?;
+
+        for (sampled, coeff) in shake_block
+            .iter()
+            .flat_map(|z| [z & 0x0F, z >> 4])
+            .filter_map(|z| coeff_from_half_byte::<P>(u32::from(z)))
+            .zip(coefficients.by_ref())
+        {
+            *coeff = sampled;
         }
-
-        blockpos += 3;
     }
 
     Ok(())
@@ -195,9 +217,9 @@ impl<const K: usize, const L: usize> Mul<&VectorNTT<L, Standard>> for &MatrixNTT
     /// FIPS-204, Algorithm 45 (product operator).
     fn mul(self, rhs: &VectorNTT<L, Standard>) -> Self::Output {
         let mut w_hat = VectorNTT::<K, RInv>::zero();
-        for i in 0..K {
-            for j in 0..L {
-                w_hat[i] += &(self.mat[i][j] * rhs[j]);
+        for (w, row) in w_hat.elems.iter_mut().zip(self.mat.iter()) {
+            for (a, v) in row.iter().zip(rhs.elems.iter()) {
+                *w += &(*a * *v);
             }
         }
 
@@ -244,68 +266,14 @@ pub(crate) fn expand_s<const K: usize, const L: usize, P: MlDsaParameters>(
     let mut ctx = Shake256::new();
     ctx.absorb(seed)?;
 
-    // Squeeze entire block (also done in ref impl) to save squeezes for better performance.
     let mut shake_block = zeroize_wrap!([0u8; SHAKE_256_RATE]);
-    let mut blockpos: usize;
 
-    for r in 0..L as u16 {
-        let mut h = ctx.clone();
-        h.absorb(&r.to_le_bytes())?;
-
-        let mut j = 0;
-        h.squeeze(shake_block.as_mut())?;
-        blockpos = 0;
-
-        while j < 256 {
-            if blockpos == SHAKE_256_RATE {
-                h.squeeze(shake_block.as_mut())?;
-                blockpos = 0;
-            }
-            let z = shake_block[blockpos] as u32;
-            blockpos += 1;
-
-            if let Some(z0) = coeff_from_half_byte::<P>(z & 0x0F) {
-                s1[r as usize][j] = z0;
-                j += 1;
-            }
-
-            if j < 256
-                && let Some(z1) = coeff_from_half_byte::<P>(z >> 4)
-            {
-                s1[r as usize][j] = z1;
-                j += 1;
-            }
-        }
+    for (s1_re, r) in s1.elems.iter_mut().zip(0u16..) {
+        rej_bounded_poly::<P>(&ctx, r, shake_block.as_mut(), s1_re)?;
     }
 
-    for r in 0..K as u16 {
-        let mut h = ctx.clone();
-        h.absorb(&(r + L as u16).to_le_bytes())?;
-
-        let mut j = 0;
-        h.squeeze(shake_block.as_mut())?;
-        blockpos = 0;
-
-        while j < 256 {
-            if blockpos == SHAKE_256_RATE {
-                h.squeeze(shake_block.as_mut())?;
-                blockpos = 0;
-            }
-            let z = shake_block[blockpos] as u32;
-            blockpos += 1;
-
-            if let Some(z0) = coeff_from_half_byte::<P>(z & 0x0F) {
-                s2[r as usize][j] = z0;
-                j += 1;
-            }
-
-            if j < 256
-                && let Some(z1) = coeff_from_half_byte::<P>(z >> 4)
-            {
-                s2[r as usize][j] = z1;
-                j += 1;
-            }
-        }
+    for (s2_re, r) in s2.elems.iter_mut().zip(L as u16..) {
+        rej_bounded_poly::<P>(&ctx, r, shake_block.as_mut(), s2_re)?;
     }
 
     Ok((s1, s2))
@@ -332,18 +300,18 @@ pub(crate) fn expand_mask<const CLEN: usize, const K: usize, const L: usize, P: 
     let mut ctx = Shake256::new();
     ctx.absorb(seed)?;
 
-    for r in 0..L as u16 {
+    for (y_re, r) in y.elems.iter_mut().zip(0u32..) {
         let mut h = ctx.clone();
         // NOTE: This would require an unrealistic amount of rejections
         // to actually overflow.
         // kappa should be in range [IntegerToBytes(., 2)]
         if let Some(kappa_r) = kappa
-            .checked_add(u32::from(r))
+            .checked_add(r)
             .and_then(|kappa_r| u16::try_from(kappa_r).ok())
         {
             h.absorb(&kappa_r.to_le_bytes())?;
             h.squeeze(v.as_mut())?;
-            P::bitunpack_ring_element_gamma(v.as_ref(), &mut y[r as usize]);
+            P::bitunpack_ring_element_gamma(v.as_ref(), y_re);
         } else {
             return Err(UnknownCryptoError);
         }

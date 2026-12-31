@@ -74,6 +74,15 @@
     overflowing_literals
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// NOTE: we allow these during testing
+#![cfg_attr(
+    test,
+    allow(
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+    )
+)]
 
 #[cfg(test)]
 #[cfg(feature = "safe_api")]
@@ -129,5 +138,13 @@ pub use high_level::signer;
 pub use high_level::kem;
 
 #[doc(hidden)]
+// NOTE: Effectively all tests not part of public consumption API.
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 /// Testing framework.
 pub mod test_framework;

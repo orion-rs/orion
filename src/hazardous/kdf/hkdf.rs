@@ -116,7 +116,7 @@ where
 {
     debug_assert_eq!(OUTSIZE, Hmac::HASH_FUNC_OUTSIZE);
     debug_assert_eq!(prk.len(), Hmac::HASH_FUNC_OUTSIZE);
-    if dest.is_empty() || dest.len() > 255 * Hmac::HASH_FUNC_OUTSIZE {
+    if dest.is_empty() || dest.len() > const { 255 * Hmac::HASH_FUNC_OUTSIZE } {
         return Err(UnknownCryptoError);
     }
 
@@ -132,7 +132,7 @@ where
         ctx._update(&[idx])?;
         debug_assert!(!hlen_block.is_empty() && hlen_block.len() <= Hmac::HASH_FUNC_OUTSIZE);
         ctx._finalize(&mut tmp)?;
-        hlen_block.copy_from_slice(&tmp[..hlen_block.len()]);
+        hlen_block.copy_from_slice(tmp.get(..hlen_block.len()).ok_or(UnknownCryptoError)?);
 
         if hlen_block.len() < Hmac::HASH_FUNC_OUTSIZE {
             break;
@@ -164,7 +164,7 @@ where
 {
     debug_assert_eq!(OUTSIZE, Hmac::HASH_FUNC_OUTSIZE);
     debug_assert_eq!(prk.len(), Hmac::HASH_FUNC_OUTSIZE);
-    if dest.is_empty() || dest.len() > 255 * Hmac::HASH_FUNC_OUTSIZE {
+    if dest.is_empty() || dest.len() > const { 255 * Hmac::HASH_FUNC_OUTSIZE } {
         return Err(UnknownCryptoError);
     }
 
@@ -182,7 +182,7 @@ where
         ctx._update(&[idx])?;
         debug_assert!(!hlen_block.is_empty() && hlen_block.len() <= Hmac::HASH_FUNC_OUTSIZE);
         ctx._finalize(&mut tmp)?;
-        hlen_block.copy_from_slice(&tmp[..hlen_block.len()]);
+        hlen_block.copy_from_slice(tmp.get(..hlen_block.len()).ok_or(UnknownCryptoError)?);
 
         if hlen_block.len() < Hmac::HASH_FUNC_OUTSIZE {
             break;
@@ -263,7 +263,9 @@ impl Hkdf<SHA256> {
         debug_assert_eq!(out.len(), SHA256_OUTSIZE);
 
         let prk = Self::extract_with_parts(salt, &[version_id, suite_id, label, ikm])?;
-        out[..SHA256_OUTSIZE].copy_from_slice(prk.unprotected_as_ref());
+        out.get_mut(..SHA256_OUTSIZE)
+            .ok_or(UnknownCryptoError)?
+            .copy_from_slice(prk.unprotected_as_ref());
 
         Ok(())
     }

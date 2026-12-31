@@ -1,3 +1,10 @@
+// NOTE we allow these in tests
+#![allow(
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
 #[cfg(feature = "safe_api")]
 #[cfg(test)]
 pub mod aead;

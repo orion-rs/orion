@@ -44,6 +44,91 @@ pub(crate) fn xor_slices(src: &[u8], dst: &mut [u8]) {
     }
 }
 
+#[inline(always)]
+/// Just shorthand utility function to reduce boilerplate where used.
+pub(crate) fn array_chunks<T, const N: usize>(src: &[T]) -> impl Iterator<Item = &[T; N]> {
+    src.as_chunks::<N>().0.iter()
+}
+
+#[inline(always)]
+/// Just shorthand utility function to reduce boilerplate where used.
+pub(crate) fn array_chunks_mut<T, const N: usize>(
+    dst: &mut [T],
+) -> impl Iterator<Item = &mut [T; N]> {
+    dst.as_chunks_mut::<N>().0.iter_mut()
+}
+
+/// Append as much of `src` as possible to `buffer`, of which the first `filled` bytes are in use.
+///
+/// Fill `buffer` with bytes from source, where the first `filled` bytes of `buffer` are assumed pre-filled
+/// earlier an left untouched.
+///
+/// Return value is remainder of `src` not filled into buffer.
+pub(crate) fn fill_buffer<'a>(
+    buffer: &mut [u8],
+    filled: &mut usize,
+    src: &'a [u8],
+) -> Result<&'a [u8], errors::UnknownCryptoError> {
+    let free = buffer
+        .get_mut(*filled..)
+        .ok_or(errors::UnknownCryptoError)?;
+
+    let want = core::cmp::min(free.len(), src.len());
+    let (free, _) = free
+        .split_at_mut_checked(want)
+        .ok_or(errors::UnknownCryptoError)?;
+    let (src, rest) = src
+        .split_at_checked(want)
+        .ok_or(errors::UnknownCryptoError)?;
+
+    free.copy_from_slice(src);
+    *filled = filled.wrapping_add(want);
+    debug_assert!(*filled <= buffer.len());
+
+    Ok(rest)
+}
+
+/// Start padding of `buffer` from end of `filled`, with an explicit `padding_byte`
+/// followed by zeroing the remainder of the buffer.
+///
+/// Return value is how many zeroes where set.
+pub(crate) fn pad_buffer(
+    buffer: &mut [u8],
+    filled: usize,
+    padding_byte: u8,
+) -> Result<usize, errors::UnknownCryptoError> {
+    let (first, zeroes) = buffer
+        .get_mut(filled..)
+        .and_then(|free| free.split_first_mut())
+        .ok_or(errors::UnknownCryptoError)?;
+    *first = padding_byte;
+    zeroes.fill(0);
+
+    Ok(zeroes.len())
+}
+
+/// TODO: Test!
+pub(crate) fn drain_buffer<'a>(
+    buffer: &[u8],
+    drained: &mut usize,
+    dst: &'a mut [u8],
+) -> Result<&'a mut [u8], errors::UnknownCryptoError> {
+    let available = buffer.get(*drained..).ok_or(errors::UnknownCryptoError)?;
+    let want = core::cmp::min(available.len(), dst.len());
+    let (available, _) = available
+        .split_at_checked(want)
+        .ok_or(errors::UnknownCryptoError)?;
+    let (dst, rest) = dst
+        .split_at_mut_checked(want)
+        .ok_or(errors::UnknownCryptoError)?;
+
+    dst.copy_from_slice(available);
+    *drained = drained.wrapping_add(want);
+    debug_assert!(*drained <= buffer.len());
+
+    Ok(rest)
+}
+
 pub(crate) mod endianness;
 pub(crate) mod u32x4;
 pub(crate) mod u64x4;
@@ -190,5 +275,42 @@ mod tests {
         } else {
             secure_cmp(&a, &b).is_err()
         }
+    }
+
+    #[test]
+    fn test_fill_buffer() {
+        let mut buffer = [255u8; 4];
+        let mut filled = 0;
+
+        assert_eq!(
+            fill_buffer(&mut buffer, &mut filled, &[1, 2, 3]),
+            Ok(&[][..])
+        );
+        assert_eq!((buffer, filled), ([1, 2, 3, 255], 3));
+        assert_eq!(
+            fill_buffer(&mut buffer, &mut filled, &[4, 5, 6]),
+            Ok(&[5, 6][..]) // Leftover
+        );
+        assert_eq!((buffer, filled), ([1, 2, 3, 4], 4));
+        assert_eq!(fill_buffer(&mut buffer, &mut filled, &[7]), Ok(&[7][..]));
+        assert_eq!((buffer, filled), ([1, 2, 3, 4], 4));
+
+        filled = 5;
+        assert!(fill_buffer(&mut buffer, &mut filled, &[7]).is_err());
+    }
+
+    #[test]
+    fn test_pad_buffer() {
+        let mut buffer = [255u8; 4];
+
+        assert_eq!(pad_buffer(&mut buffer, 1, 0x80), Ok(2));
+        assert_eq!(buffer, [255u8, 0x80, 0, 0]);
+
+        assert_eq!(pad_buffer(&mut buffer, 3, 0x80), Ok(0));
+        assert_eq!(buffer, [255u8, 0x80, 0, 0x80]);
+
+        // ERR: No space for padding byte.
+        assert!(pad_buffer(&mut buffer, 4, 0x80).is_err());
+        assert!(pad_buffer(&mut buffer, 5, 0x80).is_err());
     }
 }

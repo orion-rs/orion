@@ -33,6 +33,7 @@ pub(crate) mod blake2b_core {
 
     use crate::errors::UnknownCryptoError;
     use crate::util::endianness::load_u64_into_le;
+    use crate::util::fill_buffer;
     use crate::util::u64x4::U64x4;
 
     #[allow(clippy::unreadable_literal)]
@@ -81,9 +82,19 @@ pub(crate) mod blake2b_core {
     /// Perform a single round based on a message schedule selection.
     macro_rules! ROUND {
         ($v0:expr, $v1:expr, $v2:expr, $v3:expr, $s_idx:expr, $m:expr) => {
-            let s_indexed = U64x4($m[$s_idx[0]], $m[$s_idx[2]], $m[$s_idx[4]], $m[$s_idx[6]]);
+            let s_indexed = U64x4(
+                $m[const { $s_idx[0] }],
+                $m[const { $s_idx[2] }],
+                $m[const { $s_idx[4] }],
+                $m[const { $s_idx[6] }],
+            );
             QROUND!($v0, $v1, $v2, $v3, s_indexed, 32, 24);
-            let s_indexed = U64x4($m[$s_idx[1]], $m[$s_idx[3]], $m[$s_idx[5]], $m[$s_idx[7]]);
+            let s_indexed = U64x4(
+                $m[const { $s_idx[1] }],
+                $m[const { $s_idx[3] }],
+                $m[const { $s_idx[5] }],
+                $m[const { $s_idx[7] }],
+            );
             QROUND!($v0, $v1, $v2, $v3, s_indexed, 16, 63);
 
             // Shuffle
@@ -92,17 +103,17 @@ pub(crate) mod blake2b_core {
             $v3 = $v3.shl_3();
 
             let s_indexed = U64x4(
-                $m[$s_idx[8]],
-                $m[$s_idx[10]],
-                $m[$s_idx[12]],
-                $m[$s_idx[14]],
+                $m[const { $s_idx[8] }],
+                $m[const { $s_idx[10] }],
+                $m[const { $s_idx[12] }],
+                $m[const { $s_idx[14] }],
             );
             QROUND!($v0, $v1, $v2, $v3, s_indexed, 32, 24);
             let s_indexed = U64x4(
-                $m[$s_idx[9]],
-                $m[$s_idx[11]],
-                $m[$s_idx[13]],
-                $m[$s_idx[15]],
+                $m[const { $s_idx[9] }],
+                $m[const { $s_idx[11] }],
+                $m[const { $s_idx[13] }],
+                $m[const { $s_idx[15] }],
             );
             QROUND!($v0, $v1, $v2, $v3, s_indexed, 16, 63);
 
@@ -151,13 +162,20 @@ pub(crate) mod blake2b_core {
 
     impl State {
         /// Increment the internal states offset value `t`.
-        pub(crate) fn _increment_offset(&mut self, value: u64) {
-            let (res, was_overflow) = self.t[0].overflowing_add(value);
-            self.t[0] = res;
-            if was_overflow {
-                // If this panics size limit is reached.
-                self.t[1] = self.t[1].checked_add(1).unwrap();
-            }
+        ///
+        /// Returns an error if the size limit is reached, without modifying the offset.
+        pub(crate) fn _increment_offset(&mut self, value: u64) -> Result<(), UnknownCryptoError> {
+            let [lo, hi] = self.t;
+            let (lo, was_overflow) = lo.overflowing_add(value);
+            let hi = if was_overflow {
+                // If this errors size limit is reached.
+                hi.checked_add(1).ok_or(UnknownCryptoError)?
+            } else {
+                hi
+            };
+            self.t = [lo, hi];
+
+            Ok(())
         }
 
         /// The compression function f.
@@ -231,8 +249,7 @@ pub(crate) mod blake2b_core {
                 context._update(sk)?;
                 // The state needs updating with the secret key padded to blocksize length
                 let pad = [0u8; BLAKE2B_BLOCKSIZE];
-                let rem = BLAKE2B_BLOCKSIZE - klen;
-                context._update(pad[..rem].as_ref())?;
+                context._update(pad.get(klen..).ok_or(UnknownCryptoError)?)?;
             } else {
                 context.internal_state[0].0 ^= 0x01010000 ^ (size as u64);
                 context.init_state.copy_from_slice(&context.internal_state);
@@ -276,32 +293,32 @@ pub(crate) mod blake2b_core {
             if self.leftover != 0 {
                 debug_assert!(self.leftover <= BLAKE2B_BLOCKSIZE);
 
-                let fill = BLAKE2B_BLOCKSIZE - self.leftover;
+                bytes = fill_buffer(&mut self.buffer, &mut self.leftover, bytes)?;
 
-                if bytes.len() <= fill {
-                    self.buffer[self.leftover..(self.leftover + bytes.len())]
-                        .copy_from_slice(bytes);
-                    self.leftover += bytes.len();
+                // The last block, even if full, must be left for finalization.
+                if bytes.is_empty() {
                     return Ok(());
                 }
 
-                self.buffer[self.leftover..(self.leftover + fill)].copy_from_slice(&bytes[..fill]);
-                self._increment_offset(BLAKE2B_BLOCKSIZE as u64);
+                self._increment_offset(BLAKE2B_BLOCKSIZE as u64)?;
                 self._compress_f(None);
                 self.leftover = 0;
-                bytes = &bytes[fill..];
             }
 
-            while bytes.len() > BLAKE2B_BLOCKSIZE {
-                self._increment_offset(BLAKE2B_BLOCKSIZE as u64);
-                self._compress_f(Some(bytes[..BLAKE2B_BLOCKSIZE].as_ref()));
-                bytes = &bytes[BLAKE2B_BLOCKSIZE..];
+            while let Some((block, rest)) = bytes.split_first_chunk::<BLAKE2B_BLOCKSIZE>() {
+                // The last block, even if full, has to be left for finalization.
+                if rest.is_empty() {
+                    break;
+                }
+
+                self._increment_offset(BLAKE2B_BLOCKSIZE as u64)?;
+                self._compress_f(Some(block));
+                bytes = rest;
             }
 
             if !bytes.is_empty() {
                 debug_assert!(self.leftover == 0);
-                self.buffer[..bytes.len()].copy_from_slice(bytes);
-                self.leftover += bytes.len();
+                fill_buffer(&mut self.buffer, &mut self.leftover, bytes)?;
             }
 
             Ok(())
@@ -322,7 +339,7 @@ pub(crate) mod blake2b_core {
             self.is_finalized = true;
 
             let in_buffer_len = self.leftover;
-            self._increment_offset(in_buffer_len as u64);
+            self._increment_offset(in_buffer_len as u64)?;
             // Mark that it is the last block of data to be processed
             self.f[0] = !0;
 
@@ -413,20 +430,19 @@ mod private {
                 size: 1,
             };
 
-            context._increment_offset(1);
+            context._increment_offset(1).unwrap();
             assert_eq!(context.t, [1u64, 0u64]);
-            context._increment_offset(17);
+            context._increment_offset(17).unwrap();
             assert_eq!(context.t, [18u64, 0u64]);
-            context._increment_offset(12);
+            context._increment_offset(12).unwrap();
             assert_eq!(context.t, [30u64, 0u64]);
             // Overflow
-            context._increment_offset(u64::MAX);
+            context._increment_offset(u64::MAX).unwrap();
             assert_eq!(context.t, [29u64, 1u64]);
         }
 
         #[test]
-        #[should_panic]
-        fn test_panic_on_second_overflow() {
+        fn test_err_on_second_overflow() {
             let mut context = State {
                 init_state: [U64x4::default(); 2],
                 internal_state: IV,
@@ -439,7 +455,7 @@ mod private {
                 size: 1,
             };
 
-            context._increment_offset(u64::MAX);
+            assert!(context._increment_offset(u64::MAX).is_err());
         }
     }
 }

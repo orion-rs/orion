@@ -39,6 +39,7 @@ pub mod shake128;
 pub mod shake256;
 
 use crate::errors::UnknownCryptoError;
+use crate::util::{array_chunks, array_chunks_mut, drain_buffer, fill_buffer, pad_buffer};
 use core::fmt::Debug;
 #[cfg(feature = "zeroize")]
 use zeroize::Zeroize;
@@ -82,13 +83,15 @@ const PI: [usize; 24] = [
 ];
 
 fn keccakf<const ROUNDS: usize>(state: &mut [u64; 25]) {
-    for round in 0..ROUNDS {
+    const { assert!(ROUNDS <= RC.len()) };
+
+    for round_constant in RC.iter().take(ROUNDS) {
         let mut buf = [0u64; 5];
 
         theta(state, &mut buf);
         rho_and_pi(state, &mut buf);
         chi(state, &mut buf);
-        iota(state, round);
+        iota(state, *round_constant);
     }
 }
 
@@ -161,100 +164,100 @@ fn theta(state: &mut [u64; 25], buf: &mut [u64; 5]) {
 fn rho_and_pi(state: &mut [u64; 25], buf: &mut [u64; 5]) {
     let mut prev = state[1];
 
-    buf[0] = state[PI[0]];
-    state[PI[0]] = prev.rotate_left(RHO[0]);
+    buf[0] = state[const { PI[0] }];
+    state[const { PI[0] }] = prev.rotate_left(RHO[0]);
     prev = buf[0];
 
-    buf[0] = state[PI[1]];
-    state[PI[1]] = prev.rotate_left(RHO[1]);
+    buf[0] = state[const { PI[1] }];
+    state[const { PI[1] }] = prev.rotate_left(RHO[1]);
     prev = buf[0];
 
-    buf[0] = state[PI[2]];
-    state[PI[2]] = prev.rotate_left(RHO[2]);
+    buf[0] = state[const { PI[2] }];
+    state[const { PI[2] }] = prev.rotate_left(RHO[2]);
     prev = buf[0];
 
-    buf[0] = state[PI[3]];
-    state[PI[3]] = prev.rotate_left(RHO[3]);
+    buf[0] = state[const { PI[3] }];
+    state[const { PI[3] }] = prev.rotate_left(RHO[3]);
     prev = buf[0];
 
-    buf[0] = state[PI[4]];
-    state[PI[4]] = prev.rotate_left(RHO[4]);
+    buf[0] = state[const { PI[4] }];
+    state[const { PI[4] }] = prev.rotate_left(RHO[4]);
     prev = buf[0];
 
-    buf[0] = state[PI[5]];
-    state[PI[5]] = prev.rotate_left(RHO[5]);
+    buf[0] = state[const { PI[5] }];
+    state[const { PI[5] }] = prev.rotate_left(RHO[5]);
     prev = buf[0];
 
-    buf[0] = state[PI[6]];
-    state[PI[6]] = prev.rotate_left(RHO[6]);
+    buf[0] = state[const { PI[6] }];
+    state[const { PI[6] }] = prev.rotate_left(RHO[6]);
     prev = buf[0];
 
-    buf[0] = state[PI[7]];
-    state[PI[7]] = prev.rotate_left(RHO[7]);
+    buf[0] = state[const { PI[7] }];
+    state[const { PI[7] }] = prev.rotate_left(RHO[7]);
     prev = buf[0];
 
-    buf[0] = state[PI[8]];
-    state[PI[8]] = prev.rotate_left(RHO[8]);
+    buf[0] = state[const { PI[8] }];
+    state[const { PI[8] }] = prev.rotate_left(RHO[8]);
     prev = buf[0];
 
-    buf[0] = state[PI[9]];
-    state[PI[9]] = prev.rotate_left(RHO[9]);
+    buf[0] = state[const { PI[9] }];
+    state[const { PI[9] }] = prev.rotate_left(RHO[9]);
     prev = buf[0];
 
-    buf[0] = state[PI[10]];
-    state[PI[10]] = prev.rotate_left(RHO[10]);
+    buf[0] = state[const { PI[10] }];
+    state[const { PI[10] }] = prev.rotate_left(RHO[10]);
     prev = buf[0];
 
-    buf[0] = state[PI[11]];
-    state[PI[11]] = prev.rotate_left(RHO[11]);
+    buf[0] = state[const { PI[11] }];
+    state[const { PI[11] }] = prev.rotate_left(RHO[11]);
     prev = buf[0];
 
-    buf[0] = state[PI[12]];
-    state[PI[12]] = prev.rotate_left(RHO[12]);
+    buf[0] = state[const { PI[12] }];
+    state[const { PI[12] }] = prev.rotate_left(RHO[12]);
     prev = buf[0];
 
-    buf[0] = state[PI[13]];
-    state[PI[13]] = prev.rotate_left(RHO[13]);
+    buf[0] = state[const { PI[13] }];
+    state[const { PI[13] }] = prev.rotate_left(RHO[13]);
     prev = buf[0];
 
-    buf[0] = state[PI[14]];
-    state[PI[14]] = prev.rotate_left(RHO[14]);
+    buf[0] = state[const { PI[14] }];
+    state[const { PI[14] }] = prev.rotate_left(RHO[14]);
     prev = buf[0];
 
-    buf[0] = state[PI[15]];
-    state[PI[15]] = prev.rotate_left(RHO[15]);
+    buf[0] = state[const { PI[15] }];
+    state[const { PI[15] }] = prev.rotate_left(RHO[15]);
     prev = buf[0];
 
-    buf[0] = state[PI[16]];
-    state[PI[16]] = prev.rotate_left(RHO[16]);
+    buf[0] = state[const { PI[16] }];
+    state[const { PI[16] }] = prev.rotate_left(RHO[16]);
     prev = buf[0];
 
-    buf[0] = state[PI[17]];
-    state[PI[17]] = prev.rotate_left(RHO[17]);
+    buf[0] = state[const { PI[17] }];
+    state[const { PI[17] }] = prev.rotate_left(RHO[17]);
     prev = buf[0];
 
-    buf[0] = state[PI[18]];
-    state[PI[18]] = prev.rotate_left(RHO[18]);
+    buf[0] = state[const { PI[18] }];
+    state[const { PI[18] }] = prev.rotate_left(RHO[18]);
     prev = buf[0];
 
-    buf[0] = state[PI[19]];
-    state[PI[19]] = prev.rotate_left(RHO[19]);
+    buf[0] = state[const { PI[19] }];
+    state[const { PI[19] }] = prev.rotate_left(RHO[19]);
     prev = buf[0];
 
-    buf[0] = state[PI[20]];
-    state[PI[20]] = prev.rotate_left(RHO[20]);
+    buf[0] = state[const { PI[20] }];
+    state[const { PI[20] }] = prev.rotate_left(RHO[20]);
     prev = buf[0];
 
-    buf[0] = state[PI[21]];
-    state[PI[21]] = prev.rotate_left(RHO[21]);
+    buf[0] = state[const { PI[21] }];
+    state[const { PI[21] }] = prev.rotate_left(RHO[21]);
     prev = buf[0];
 
-    buf[0] = state[PI[22]];
-    state[PI[22]] = prev.rotate_left(RHO[22]);
+    buf[0] = state[const { PI[22] }];
+    state[const { PI[22] }] = prev.rotate_left(RHO[22]);
     prev = buf[0];
 
-    buf[0] = state[PI[23]];
-    state[PI[23]] = prev.rotate_left(RHO[23]);
+    buf[0] = state[const { PI[23] }];
+    state[const { PI[23] }] = prev.rotate_left(RHO[23]);
 }
 
 #[allow(clippy::identity_op)]
@@ -322,9 +325,8 @@ fn chi(state: &mut [u64; 25], buf: &mut [u64; 5]) {
 }
 
 // Iota (ι).
-fn iota(state: &mut [u64; 25], round: usize) {
-    debug_assert!(round <= 24);
-    state[0] ^= RC[round];
+fn iota(state: &mut [u64; 25], round_constant: u64) {
+    state[0] ^= round_constant;
 }
 
 // <https://github.com/XKCP/XKCP/blob/master/tests/TestVectors/KeccakF-1600-IntermediateValues.txt>
@@ -451,11 +453,8 @@ impl<const RATE: usize> Sha3<RATE> {
         // We process data in terms of bitrate, but we need to XOR in an entire Keccak state.
         // So the 25 - bitrate values will be zero. That's the same as not XORing those values
         // so we leave it be as this.
-        for (b, s) in data_block
-            .chunks_exact(size_of::<u64>())
-            .zip(self.state.iter_mut())
-        {
-            *s ^= u64::from_le_bytes(b.try_into().unwrap());
+        for (b, s) in array_chunks(data_block).zip(self.state.iter_mut()) {
+            *s ^= u64::from_le_bytes(*b);
         }
 
         keccakf::<24>(&mut self.state);
@@ -483,17 +482,7 @@ impl<const RATE: usize> Sha3<RATE> {
         if self.leftover != 0 {
             debug_assert!(self.leftover <= RATE);
 
-            let mut want = RATE - self.leftover;
-            if want > bytes.len() {
-                want = bytes.len();
-            }
-
-            for (idx, itm) in bytes.iter().enumerate().take(want) {
-                self.buffer[self.leftover + idx] = *itm;
-            }
-
-            bytes = &bytes[want..];
-            self.leftover += want;
+            bytes = fill_buffer(&mut self.buffer, &mut self.leftover, bytes)?;
 
             if self.leftover < RATE {
                 return Ok(());
@@ -503,15 +492,15 @@ impl<const RATE: usize> Sha3<RATE> {
             self.leftover = 0;
         }
 
-        while bytes.len() >= RATE {
-            self.process_block(Some(bytes[..RATE].as_ref()));
-            bytes = &bytes[RATE..];
+        let blocks = bytes.as_chunks::<RATE>();
+        for block in blocks.0.iter() {
+            self.process_block(Some(block));
         }
 
-        if !bytes.is_empty() {
+        let remainder = blocks.1;
+        if !remainder.is_empty() {
             debug_assert_eq!(self.leftover, 0);
-            self.buffer[..bytes.len()].copy_from_slice(bytes);
-            self.leftover = bytes.len();
+            fill_buffer(&mut self.buffer, &mut self.leftover, remainder)?;
         }
 
         Ok(())
@@ -528,21 +517,18 @@ impl<const RATE: usize> Sha3<RATE> {
         // as that would have been processed in the update call
         debug_assert!(self.leftover < RATE);
         // Set padding byte and pad with zeroes after
-        self.buffer[self.leftover] = 0x06;
-        self.leftover += 1;
-        for itm in self.buffer.iter_mut().skip(self.leftover) {
-            *itm = 0;
-        }
-
-        self.buffer[self.buffer.len() - 1] |= 0x80;
+        pad_buffer(&mut self.buffer, self.leftover, 0x06)?;
+        *self.buffer.last_mut().ok_or(UnknownCryptoError)? |= 0x80;
         self.process_block(None);
 
         // The reason we can't work with chunks_exact here is that for SHA3-224
         // the `dest` is not evenly divisible by 8/`core::mem::size_of::<u64>()`.
         for (out_chunk, state_value) in dest.chunks_mut(size_of::<u64>()).zip(self.state.iter()) {
-            // We need to slice the state value in bytes here for same reason as mentioned
-            // above.
-            out_chunk.copy_from_slice(&state_value.to_le_bytes()[..out_chunk.len()]);
+            // The last chunk may only need some of the state value's bytes, for same reason as
+            // mentioned above.
+            for (out, byte) in out_chunk.iter_mut().zip(state_value.to_le_bytes()) {
+                *out = byte;
+            }
         }
 
         Ok(())
@@ -552,9 +538,7 @@ impl<const RATE: usize> Sha3<RATE> {
     /// Compare two Sha3 state objects to check if their fields
     /// are the same.
     pub(crate) fn compare_state_to_other(&self, other: &Self) {
-        for idx in 0..25 {
-            assert_eq!(self.state[idx], other.state[idx]);
-        }
+        assert_eq!(self.state, other.state);
         assert_eq!(self.buffer, other.buffer);
         assert_eq!(self.capacity, other.capacity);
         assert_eq!(self.leftover, other.leftover);
@@ -624,10 +608,9 @@ impl<const RATE: usize> Shake<RATE> {
     /// Serialize internal Keccak state into bytes for `self.buffer`.
     fn state_to_buffer(&mut self) {
         // Let `self.buffer` now hold the state bytes we can squeeze out.
-        for (buf_chunk, state_value) in self
-            .buffer
-            .chunks_exact_mut(size_of::<u64>())
-            .zip(self.state.iter().copied())
+        for (buf_chunk, state_value) in
+            array_chunks_mut::<_, { size_of::<u64>() }>(&mut self.buffer)
+                .zip(self.state.iter().copied())
         {
             buf_chunk.copy_from_slice(&state_value.to_le_bytes());
         }
@@ -662,11 +645,8 @@ impl<const RATE: usize> Shake<RATE> {
         // We process data in terms of bitrate, but we need to XOR in an entire Keccak state.
         // So the 25 - bitrate values will be zero. That's the same as not XORing those values
         // so we leave it be as this.
-        for (b, s) in data_block
-            .chunks_exact(size_of::<u64>())
-            .zip(self.state.iter_mut())
-        {
-            *s ^= u64::from_le_bytes(b.try_into().unwrap());
+        for (b, s) in array_chunks(data_block).zip(self.state.iter_mut()) {
+            *s ^= u64::from_le_bytes(*b);
         }
 
         keccakf::<24>(&mut self.state);
@@ -695,17 +675,7 @@ impl<const RATE: usize> Shake<RATE> {
         if self.until_absorb != 0 {
             debug_assert!(self.until_absorb <= RATE);
 
-            let mut want = RATE - self.until_absorb;
-            if want > bytes.len() {
-                want = bytes.len();
-            }
-
-            for (idx, itm) in bytes.iter().enumerate().take(want) {
-                self.buffer[self.until_absorb + idx] = *itm;
-            }
-
-            bytes = &bytes[want..];
-            self.until_absorb += want;
+            bytes = fill_buffer(&mut self.buffer, &mut self.until_absorb, bytes)?;
 
             if self.until_absorb < RATE {
                 return Ok(());
@@ -715,15 +685,15 @@ impl<const RATE: usize> Shake<RATE> {
             self.until_absorb = 0;
         }
 
-        while bytes.len() >= RATE {
-            self.process_block(Some(bytes[..RATE].as_ref()));
-            bytes = &bytes[RATE..];
+        let blocks = bytes.as_chunks::<RATE>();
+        for block in blocks.0.iter() {
+            self.process_block(Some(block));
         }
 
-        if !bytes.is_empty() {
+        let remainder = blocks.1;
+        if !remainder.is_empty() {
             debug_assert_eq!(self.until_absorb, 0);
-            self.buffer[..bytes.len()].copy_from_slice(bytes);
-            self.until_absorb = bytes.len();
+            fill_buffer(&mut self.buffer, &mut self.until_absorb, remainder)?;
         }
 
         Ok(())
@@ -737,13 +707,8 @@ impl<const RATE: usize> Shake<RATE> {
             // as that would have been processed in the update call
             debug_assert!(self.until_absorb < RATE);
             // Set padding byte and pad with zeroes after
-            self.buffer[self.until_absorb] = 0x1f;
-            self.until_absorb += 1;
-            for itm in self.buffer.iter_mut().skip(self.until_absorb) {
-                *itm = 0;
-            }
-
-            self.buffer[self.buffer.len() - 1] |= 0x80;
+            pad_buffer(&mut self.buffer, self.until_absorb, 0x1f)?;
+            *self.buffer.last_mut().ok_or(UnknownCryptoError)? |= 0x80;
             self.process_block(None);
             // Padding only happens going from absorbing to squeezing.
             self.is_finalized = true;
@@ -761,11 +726,7 @@ impl<const RATE: usize> Shake<RATE> {
                 self.to_squeeze = 0;
             }
 
-            let want = core::cmp::min(RATE - self.to_squeeze, out.len());
-            let (chunk, rem) = out.split_at_mut(want);
-            chunk.copy_from_slice(&self.buffer[self.to_squeeze..self.to_squeeze + want]);
-            self.to_squeeze += want;
-            out = rem;
+            out = drain_buffer(&self.buffer, &mut self.to_squeeze, out)?;
         }
 
         Ok(())
@@ -775,9 +736,7 @@ impl<const RATE: usize> Shake<RATE> {
     /// Compare two Shake state objects to check if their fields
     /// are the same.
     pub(crate) fn compare_state_to_other(&self, other: &Self) {
-        for idx in 0..25 {
-            assert_eq!(self.state[idx], other.state[idx]);
-        }
+        assert_eq!(self.state, other.state);
         assert_eq!(self.buffer, other.buffer);
         assert_eq!(self.capacity, other.capacity);
         assert_eq!(self.until_absorb, other.until_absorb);

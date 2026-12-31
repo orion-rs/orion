@@ -102,15 +102,18 @@ pub fn seal(secret_key: &SecretKey, plaintext: &[u8]) -> Result<Vec<u8>, Unknown
     };
 
     let mut dst_out = vec![0u8; out_len];
-    let nonce = Nonce::generate()?;
-    dst_out[..XCHACHA_NONCESIZE].copy_from_slice(nonce.as_ref());
+    let (nonce, cttag) = dst_out
+        .split_first_chunk_mut::<XCHACHA_NONCESIZE>()
+        .ok_or(UnknownCryptoError)?;
+    let n = Nonce::generate()?;
+    nonce.copy_from_slice(n.as_ref());
 
     aead::xchacha20poly1305::XChaCha20Poly1305::seal(
         &XChaCha20Key::try_from(secret_key.unprotected_as_ref())?,
-        &nonce,
+        &n,
         plaintext,
         None,
-        &mut dst_out[XCHACHA_NONCESIZE..],
+        cttag,
     )?;
 
     Ok(dst_out)
@@ -122,18 +125,25 @@ pub fn open(
     secret_key: &SecretKey,
     ciphertext_with_tag_and_nonce: &[u8],
 ) -> Result<Vec<u8>, UnknownCryptoError> {
+    let (nonce, ciphertext_with_tag) = ciphertext_with_tag_and_nonce
+        .split_first_chunk::<XCHACHA_NONCESIZE>()
+        .ok_or(UnknownCryptoError)?;
+    let plaintext_len = ciphertext_with_tag
+        .len()
+        .checked_sub(POLY1305_OUTSIZE)
+        .ok_or(UnknownCryptoError)?;
+
     // Avoid empty ciphertexts
-    if ciphertext_with_tag_and_nonce.len() <= (XCHACHA_NONCESIZE + POLY1305_OUTSIZE) {
+    if plaintext_len == 0 {
         return Err(UnknownCryptoError);
     }
 
-    let mut dst_out =
-        vec![0u8; ciphertext_with_tag_and_nonce.len() - (XCHACHA_NONCESIZE + POLY1305_OUTSIZE)];
+    let mut dst_out = vec![0u8; plaintext_len];
 
     aead::xchacha20poly1305::XChaCha20Poly1305::open(
         &XChaCha20Key::try_from(secret_key.unprotected_as_ref())?,
-        &Nonce::try_from(&ciphertext_with_tag_and_nonce[..XCHACHA_NONCESIZE])?,
-        &ciphertext_with_tag_and_nonce[XCHACHA_NONCESIZE..],
+        &Nonce::try_from(nonce)?,
+        ciphertext_with_tag,
         None,
         &mut dst_out,
     )?;
@@ -261,12 +271,12 @@ pub mod streaming {
             plaintext: &[u8],
             tag: &StreamTag,
         ) -> Result<Vec<u8>, UnknownCryptoError> {
-            let sealed_chunk_len = plaintext.len().checked_add(ABYTES);
-            if sealed_chunk_len.is_none() {
-                return Err(UnknownCryptoError);
-            }
+            let sealed_chunk_len = plaintext
+                .len()
+                .checked_add(ABYTES)
+                .ok_or(UnknownCryptoError)?;
 
-            let mut sealed_chunk = vec![0u8; sealed_chunk_len.unwrap()];
+            let mut sealed_chunk = vec![0u8; sealed_chunk_len];
             self.internal_sealer
                 .seal_chunk(plaintext, None, &mut sealed_chunk, tag)?;
 
@@ -296,11 +306,12 @@ pub mod streaming {
             &mut self,
             ciphertext: &[u8],
         ) -> Result<(Vec<u8>, StreamTag), UnknownCryptoError> {
-            if ciphertext.len() < ABYTES {
-                return Err(UnknownCryptoError);
-            }
+            let opened_chunk_len = ciphertext
+                .len()
+                .checked_sub(ABYTES)
+                .ok_or(UnknownCryptoError)?;
 
-            let mut opened_chunk = vec![0u8; ciphertext.len() - ABYTES];
+            let mut opened_chunk = vec![0u8; opened_chunk_len];
             let tag = self
                 .internal_sealer
                 .open_chunk(ciphertext, None, &mut opened_chunk)?;

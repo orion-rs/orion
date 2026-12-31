@@ -50,27 +50,29 @@ impl HpkeKdf for Hkdf<SHA256> {
         nn: usize,
         out: &mut [u8],
     ) -> Result<(), UnknownCryptoError> {
-        debug_assert_eq!(out.len(), nk + nn + Self::NH);
+        debug_assert_eq!(
+            Some(out.len()),
+            nk.checked_add(nn).and_then(|n| n.checked_add(Self::NH))
+        );
 
         // key_schedule_context: [ mode || psk_id_hash || info_hash ]
         let mut key_schedule_context = zeroize_wrap!([0u8; { (SHA256_OUTSIZE * 2) + 1 }]);
-        key_schedule_context[0] = mode.mode_id();
+        let (mode_id, hashes) = key_schedule_context
+            .split_first_mut()
+            .ok_or(UnknownCryptoError)?;
+        let (psk_id_hash, info_hash) = hashes
+            .split_at_mut_checked(SHA256_OUTSIZE)
+            .ok_or(UnknownCryptoError)?;
+        *mode_id = mode.mode_id();
         Self::hpke_labeled_extract(
             VERSION_ID,
             suite_id,
             b"",
             b"psk_id_hash",
             psk_id,
-            &mut key_schedule_context[1..1 + SHA256_OUTSIZE],
+            psk_id_hash,
         )?;
-        Self::hpke_labeled_extract(
-            VERSION_ID,
-            suite_id,
-            b"",
-            b"info_hash",
-            info,
-            &mut key_schedule_context[1 + SHA256_OUTSIZE..],
-        )?;
+        Self::hpke_labeled_extract(VERSION_ID, suite_id, b"", b"info_hash", info, info_hash)?;
 
         let mut secret = zeroize_wrap!([0u8; SHA256_OUTSIZE]);
         Self::hpke_labeled_extract(
@@ -82,8 +84,9 @@ impl HpkeKdf for Hkdf<SHA256> {
             secret.as_mut(),
         )?;
 
-        let (key, rest) = out.split_at_mut(nk);
-        let (base_nonce, exporter_secret) = rest.split_at_mut(nn);
+        let (key, rest) = out.split_at_mut_checked(nk).ok_or(UnknownCryptoError)?;
+        let (base_nonce, exporter_secret) =
+            rest.split_at_mut_checked(nn).ok_or(UnknownCryptoError)?;
 
         Self::hpke_labeled_expand(
             VERSION_ID,
@@ -151,7 +154,10 @@ impl HpkeKdf for Shake256 {
         nn: usize,
         out: &mut [u8],
     ) -> Result<(), UnknownCryptoError> {
-        debug_assert_eq!(out.len(), nk + nn + Self::NH);
+        debug_assert_eq!(
+            Some(out.len()),
+            nk.checked_add(nn).and_then(|n| n.checked_add(Self::NH))
+        );
 
         // secrets: lengthPrefixed(psk) || lengthPrefixed(shared_secret)
         let psk_len = length_prefix(psk)?;

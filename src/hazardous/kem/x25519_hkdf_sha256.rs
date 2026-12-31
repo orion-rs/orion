@@ -396,6 +396,7 @@ impl KeyPair {
         let public_ephemeral = PublicKey::try_from(&secret_ephemeral)?;
 
         let mut dh = zeroize_wrap!([0u8; 64]);
+        let dh: &mut [u8; 64] = &mut dh;
         dh[..32].copy_from_slice(
             x25519::key_agreement(
                 &x25519::PrivateKey::from(&secret_ephemeral),
@@ -429,6 +430,7 @@ impl KeyPair {
     ) -> Result<SharedSecret, UnknownCryptoError> {
         let secret_recipient_x25519 = x25519::PrivateKey::from(secret_recipient);
         let mut dh = zeroize_wrap!([0u8; 64]);
+        let dh: &mut [u8; 64] = &mut dh;
         dh[..32].copy_from_slice(
             x25519::key_agreement(&secret_recipient_x25519, public_ephemeral)?.unprotected_as_ref(),
         );

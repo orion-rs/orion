@@ -1,0 +1,24 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+arithmetic-side-effects-allowed = [
+    # NOTE: 
+    # Relates to uses of impl Add,Sub,Mul, etc.
+    # Those implementations are modulo or otherwise implemented using 
+    # the above lints and thus made exempt here.
+    "hazardous::kem::ml_kem::internal::fe::FieldElement",
+    "hazardous::kem::ml_kem::internal::re::RingElement",
+    "hazardous::kem::ml_kem::internal::re::RingElementNTT",
+    "hazardous::dsa::ml_dsa::internal::fe::FieldElement",
+    "hazardous::dsa::ml_dsa::internal::fe::RingElement",
+    "hazardous::dsa::ml_dsa::internal::fe::RingElementNTT",
+    "hazardous::dsa::ml_dsa::internal::fe::Vector",
+    "hazardous::dsa::ml_dsa::internal::fe::VectorNTT",
+    "hazardous::hash::sha2::w32::WordU32",
+    "hazardous::hash::sha2::w64::WordU64",
+    
+    # NOTE: 
+    # Relates to uses of impl Add,Sub,Mul, etc.
+    # Those are provided and used as-is by fiat-crypto which is formally proven to be correct
+    "hazardous::ecc::x25519::FieldElement",
+]

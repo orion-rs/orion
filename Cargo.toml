@@ -6,7 +6,7 @@ description = "Usable, easy and safe pure-Rust crypto"
 keywords = ["cryptography", "crypto", "signature", "pqc", "kem"]
 categories = ["cryptography", "no-std"]
 edition = "2024"
-rust-version = "1.87"                                       # Update CI (MSRV) test + README along with this.
+rust-version = "1.88"                                       # Update CI (MSRV) test + README along with this.
 readme = "README.md"
 repository = "https://github.com/orion-rs/orion"
 documentation = "https://docs.rs/orion"
@@ -61,3 +61,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 name = "migration17to18"
 path = "doc/0.18/migration.rs"
 required-features = ["safe_api"]
+
+[lints.clippy]
+unwrap_used      = "warn"
+expect_used      = "warn"
+panic            = "warn"
+indexing_slicing = "warn"
+arithmetic_side_effects = "warn"

@@ -29,6 +29,7 @@ use crate::{
         internal::{CHUNK_LEN, CHUNK_START, ChunkState, IV, OutputReader, PARENT, compress},
     },
     hazardous::mac::blake3::SecretKey,
+    util::array_chunks,
 };
 use core::cmp::min;
 
@@ -71,16 +72,13 @@ impl core::fmt::Debug for Blake3State {
 
 impl Blake3State {
     fn parse_key(key: &SecretKey) -> [u32; 8] {
-        let bytes = key.unprotected_as_ref();
-        core::array::from_fn(|i| {
-            let start = i * 4;
-            u32::from_le_bytes([
-                bytes[start],
-                bytes[start + 1],
-                bytes[start + 2],
-                bytes[start + 3],
-            ])
-        })
+        debug_assert_eq!(key.len(), 32);
+        let mut words = [0u32; 8];
+        for (word, bytes) in words.iter_mut().zip(array_chunks(key.unprotected_as_ref())) {
+            *word = u32::from_le_bytes(*bytes);
+        }
+
+        words
     }
 
     pub(crate) fn new(key: &SecretKey, flags: u32) -> Self {
@@ -126,24 +124,30 @@ impl Blake3State {
         let mut data_view = data;
         while !data_view.is_empty() {
             if self.chunk.len() == CHUNK_LEN {
-                self.flush_state(flags);
+                self.flush_state(flags)?;
             }
 
-            let want = CHUNK_LEN - self.chunk.len();
-            let take = min(want, data_view.len());
-            self.chunk.update(&data_view[..take]);
+            let want = CHUNK_LEN
+                .checked_sub(self.chunk.len())
+                .ok_or(UnknownCryptoError)?;
+            let (chunk, rest) = data_view
+                .split_at_checked(min(want, data_view.len()))
+                .ok_or(UnknownCryptoError)?;
+            self.chunk.update(chunk)?;
 
-            data_view = &data_view[take..]
+            data_view = rest;
         }
 
         Ok(())
     }
 
-    fn flush_state(&mut self, flags: u32) {
+    fn flush_state(&mut self, flags: u32) -> Result<(), UnknownCryptoError> {
+        // If this errors, then size limit is reached.
+        self.total_chunks = self.total_chunks.checked_add(1).ok_or(UnknownCryptoError)?;
+
         // Get final chaining value
         let is_root = false;
         let cv = self.chunk.finalize_chunk(is_root).truncate();
-        self.total_chunks = self.total_chunks.checked_add(1).unwrap();
 
         // Push it to the tree stack
         self.chain_values.push(PushCommand {
@@ -151,10 +155,12 @@ impl Blake3State {
             total_chunks: self.total_chunks,
             key_words: self.key,
             flags: flags | PARENT,
-        });
+        })?;
 
         // Reset state
         self.chunk = ChunkState::new(&self.key, self.total_chunks, flags | CHUNK_START);
+
+        Ok(())
     }
 
     pub(crate) fn squeeze(
@@ -178,7 +184,7 @@ impl Blake3State {
                     current_cv: current_state.truncate(),
                     key_words: self.key,
                     flags: flags | PARENT,
-                })
+                })?
             };
 
             squeezer.squeeze(out_slice)?;

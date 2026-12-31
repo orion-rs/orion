@@ -75,7 +75,10 @@ use crate::generics::GenerateSecret;
 use crate::{
     errors::UnknownCryptoError,
     generics::{ByteArrayData, Secret, TypeSpec, sealed::Sealed},
-    util::endianness::{load_u32_le, store_u32_into_le},
+    util::{
+        endianness::{load_u32_le, store_u32_into_le},
+        fill_buffer, pad_buffer,
+    },
 };
 #[cfg(feature = "serde")]
 use alloc::vec::Vec;
@@ -276,10 +279,10 @@ impl Poly1305 {
         h3 = ((h3 >> 18) | (h4 << 8)) & 0xffffffff;
 
         // mac = (h + pad) % (2^128)
-        let mut f: u64 = (h0 as u64) + (self.s[0] as u64); h0 = f as u32;
-        f = (h1 as u64) + (self.s[1] as u64) + (f >> 32); h1 = f as u32;
-        f = (h2 as u64) + (self.s[2] as u64) + (f >> 32); h2 = f as u32;
-        f = (h3 as u64) + (self.s[3] as u64) + (f >> 32); h3 = f as u32;
+        let mut f: u64 = (h0 as u64).wrapping_add(self.s[0] as u64); h0 = f as u32;
+        f = (h1 as u64).wrapping_add(self.s[1] as u64).wrapping_add(f >> 32); h1 = f as u32;
+        f = (h2 as u64).wrapping_add(self.s[2] as u64).wrapping_add(f >> 32); h2 = f as u32;
+        f = (h3 as u64).wrapping_add(self.s[3] as u64).wrapping_add(f >> 32); h3 = f as u32;
 
         // Set self.a to MAC result
         self.a[0] = h0;
@@ -300,16 +303,16 @@ impl Poly1305 {
             is_finalized: false,
         };
 
-        state.r[0] = (load_u32_le(&one_time_key.unprotected_as_ref()[0..4])) & 0x3ffffff;
-        state.r[1] = (load_u32_le(&one_time_key.unprotected_as_ref()[3..7]) >> 2) & 0x3ffff03;
-        state.r[2] = (load_u32_le(&one_time_key.unprotected_as_ref()[6..10]) >> 4) & 0x3ffc0ff;
-        state.r[3] = (load_u32_le(&one_time_key.unprotected_as_ref()[9..13]) >> 6) & 0x3f03fff;
-        state.r[4] = (load_u32_le(&one_time_key.unprotected_as_ref()[12..16]) >> 8) & 0x00fffff;
+        state.r[0] = (load_u32_le(&one_time_key.data.bytes[0..4])) & 0x3ffffff;
+        state.r[1] = (load_u32_le(&one_time_key.data.bytes[3..7]) >> 2) & 0x3ffff03;
+        state.r[2] = (load_u32_le(&one_time_key.data.bytes[6..10]) >> 4) & 0x3ffc0ff;
+        state.r[3] = (load_u32_le(&one_time_key.data.bytes[9..13]) >> 6) & 0x3f03fff;
+        state.r[4] = (load_u32_le(&one_time_key.data.bytes[12..16]) >> 8) & 0x00fffff;
 
-        state.s[0] = load_u32_le(&one_time_key.unprotected_as_ref()[16..20]);
-        state.s[1] = load_u32_le(&one_time_key.unprotected_as_ref()[20..24]);
-        state.s[2] = load_u32_le(&one_time_key.unprotected_as_ref()[24..28]);
-        state.s[3] = load_u32_le(&one_time_key.unprotected_as_ref()[28..32]);
+        state.s[0] = load_u32_le(&one_time_key.data.bytes[16..20]);
+        state.s[1] = load_u32_le(&one_time_key.data.bytes[20..24]);
+        state.s[2] = load_u32_le(&one_time_key.data.bytes[24..28]);
+        state.s[3] = load_u32_le(&one_time_key.data.bytes[28..32]);
 
         state
     }
@@ -329,16 +332,16 @@ impl Poly1305 {
             return Ok(());
         }
 
-        let mut blocksize_iter = data.chunks_exact(POLY1305_BLOCKSIZE);
-        for block in &mut blocksize_iter {
-            self.process_block(block).unwrap();
+        let blocksize_iter = data.as_chunks::<POLY1305_BLOCKSIZE>();
+        for block in blocksize_iter.0.iter() {
+            self.process_block(block)?;
         }
 
-        let remaining = blocksize_iter.remainder();
+        let remaining = blocksize_iter.1;
         if !remaining.is_empty() {
             let mut pad = [0u8; POLY1305_BLOCKSIZE];
-            pad[..remaining.len()].copy_from_slice(remaining);
-            self.process_block(&pad).unwrap();
+            fill_buffer(&mut pad, &mut 0, remaining)?;
+            self.process_block(&pad)?;
         }
 
         debug_assert_eq!(self.leftover, 0);
@@ -369,17 +372,7 @@ impl Poly1305 {
         if self.leftover != 0 {
             debug_assert!(self.leftover <= POLY1305_BLOCKSIZE);
 
-            let mut want = POLY1305_BLOCKSIZE - self.leftover;
-            if want > bytes.len() {
-                want = bytes.len();
-            }
-
-            for (idx, itm) in bytes.iter().enumerate().take(want) {
-                self.buffer[self.leftover + idx] = *itm;
-            }
-
-            bytes = &bytes[want..];
-            self.leftover += want;
+            bytes = fill_buffer(&mut self.buffer, &mut self.leftover, bytes)?;
             if self.leftover < POLY1305_BLOCKSIZE {
                 return Ok(());
             }
@@ -389,13 +382,13 @@ impl Poly1305 {
             self.leftover = 0;
         }
 
-        while bytes.len() >= POLY1305_BLOCKSIZE {
-            self.process_block(&bytes[0..POLY1305_BLOCKSIZE])?;
-            bytes = &bytes[POLY1305_BLOCKSIZE..];
+        let blocks = bytes.as_chunks::<POLY1305_BLOCKSIZE>();
+        for block in blocks.0.iter() {
+            self.process_block(block)?;
         }
 
-        self.buffer[..bytes.len()].copy_from_slice(bytes);
-        self.leftover = bytes.len();
+        debug_assert_eq!(self.leftover, 0);
+        fill_buffer(&mut self.buffer, &mut self.leftover, blocks.1)?;
 
         Ok(())
     }
@@ -412,16 +405,8 @@ impl Poly1305 {
         let mut local_buffer: [u8; POLY1305_OUTSIZE] = self.buffer;
 
         if self.leftover != 0 {
-            local_buffer[self.leftover] = 1;
             // Pad the last block with zeroes before processing it
-            for buf_itm in local_buffer
-                .iter_mut()
-                .take(POLY1305_BLOCKSIZE)
-                .skip(self.leftover + 1)
-            {
-                *buf_itm = 0u8;
-            }
-
+            pad_buffer(&mut local_buffer, self.leftover, 1)?;
             self.process_block(&local_buffer)?;
         }
 

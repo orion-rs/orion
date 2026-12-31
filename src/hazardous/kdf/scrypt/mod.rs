@@ -106,6 +106,9 @@
 //! [`Scrypt::derive_key_encoded`]: crate::hazardous::kdf::scrypt::Scrypt::derive_key_encoded
 //! [`PasswordHash`]: crate::hazardous::kdf::scrypt::PasswordHash
 
+#[cfg(feature = "safe_api")]
+use core::str::FromStr;
+
 use alloc::vec;
 
 #[cfg(feature = "safe_api")]
@@ -116,7 +119,7 @@ use crate::generics::TypeSpec;
 use crate::hazardous::kdf::pbkdf2;
 #[cfg(feature = "safe_api")]
 use crate::hazardous::kdf::scrypt::phc::ScryptPhc;
-use crate::util;
+use crate::util::{self, array_chunks, array_chunks_mut};
 
 #[cfg(all(feature = "serde", feature = "safe_api"))]
 use serde::{
@@ -232,7 +235,16 @@ impl TryFrom<&str> for PasswordHash {
     type Error = UnknownCryptoError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Ok(Self::from_data(ScryptPhc::try_from(value)?))
+        Ok(Self::from_data(ScryptPhc::from_str(value)?))
+    }
+}
+
+#[cfg(feature = "safe_api")]
+impl FromStr for PasswordHash {
+    type Err = UnknownCryptoError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from_data(ScryptPhc::from_str(value)?))
     }
 }
 
@@ -257,10 +269,15 @@ impl CostParams {
             return Err(UnknownCryptoError);
         }
         let n = 1u32.checked_shl(logn).ok_or(UnknownCryptoError)?;
-        let fits_indexing = (blocksize as u64) * (parallelism as u64) < RP_MAX
-            && blocksize <= RP_BLK_MAX / parallelism
-            && blocksize <= R_BLK_MAX
-            && n <= N_MAX / blocksize;
+        let rp = u64::from(blocksize)
+            .checked_mul(u64::from(parallelism))
+            .ok_or(UnknownCryptoError)?;
+        let blocksize_max = RP_BLK_MAX
+            .checked_div(parallelism)
+            .ok_or(UnknownCryptoError)?;
+        let n_max = N_MAX.checked_div(blocksize).ok_or(UnknownCryptoError)?;
+        let fits_indexing =
+            rp < RP_MAX && blocksize <= blocksize_max && blocksize <= R_BLK_MAX && n <= n_max;
         if !fits_indexing {
             return Err(UnknownCryptoError);
         }
@@ -304,22 +321,10 @@ impl CostParams {
     }
 }
 
-// Copies n numbers from src into dst
-fn block_copy(dst: &mut [u32], src: &[u32], n: usize) {
-    dst[..n].copy_from_slice(&src[..n]);
-}
-
-// XORs numbers from dst with n numbers from src
-fn block_xor(dst: &mut [u32], src: &[u32], n: usize) {
-    for (i, elem) in src[..n].iter().enumerate() {
-        dst[i] ^= elem;
-    }
-}
-
 // Applies Salsa20/8 to the XOR of 16 numbers from tmp and inn,
 // and puts the result into both tmp and out.
 #[rustfmt::skip]
-fn salsa_xor(tmp: &mut [u32], inn: &[u32], out: &mut [u32]) {
+fn salsa_xor(tmp: &mut [u32; 16], inn: &[u32; 16], out: &mut [u32; 16]) {
     let w0 = tmp[0] ^ inn[0];
     let w1 = tmp[1] ^ inn[1];
     let w2 = tmp[2] ^ inn[2];
@@ -431,55 +436,90 @@ fn salsa_xor(tmp: &mut [u32], inn: &[u32], out: &mut [u32]) {
     out[15] = x15; tmp[15] = x15;
 }
 
-#[rustfmt::skip]
-fn block_mix(tmp: &mut [u32], inn: &[u32], out: &mut [u32], r: usize) {
-    block_copy(tmp, &inn[(2*r-1)*16..], 16);
-    for i in (0..2*r).step_by(2) {
-        salsa_xor(tmp, &inn[i*16..], &mut out[i*8..]);
-        salsa_xor(tmp, &inn[i*16+16..], &mut out[i*8+r*16..]);
+fn block_mix(tmp: &mut [u32; 16], inn: &[u32], out: &mut [u32]) -> Result<(), UnknownCryptoError> {
+    debug_assert_eq!(inn.len(), out.len());
+
+    *tmp = *inn.last_chunk().ok_or(UnknownCryptoError)?;
+    let (even, odd) = out
+        .split_at_mut_checked(out.len() / 2)
+        .ok_or(UnknownCryptoError)?;
+
+    for ((inn, even), odd) in array_chunks::<_, 32>(inn)
+        .zip(array_chunks_mut(even))
+        .zip(array_chunks_mut(odd))
+    {
+        let (inn_even, inn_odd) = inn.split_first_chunk().ok_or(UnknownCryptoError)?;
+        salsa_xor(tmp, inn_even, even);
+        salsa_xor(tmp, inn_odd.first_chunk().ok_or(UnknownCryptoError)?, odd);
     }
+
+    Ok(())
 }
 
-fn integer(b: &[u32], r: usize) -> u64 {
-    let j = (2 * r - 1) * 16;
-    u64::from(b[j]) | u64::from(b[j + 1]) << 32
+// The first two numbers of the last block, as a LE.
+fn integer(b: &[u32]) -> Result<u64, UnknownCryptoError> {
+    let last = b.last_chunk::<16>().ok_or(UnknownCryptoError)?;
+
+    Ok(u64::from(last[0]) | u64::from(last[1]) << 32)
 }
 
 #[allow(non_snake_case)]
-#[allow(clippy::needless_range_loop)]
-fn smix(b: &mut [u8], r: usize, N: usize, v: &mut [u32], x: &mut [u32], y: &mut [u32]) {
-    let mut tmp = [0u32; 16];
-    let R = 32 * r;
+fn xor_row(x: &mut [u32], N: usize, v: &[u32]) -> Result<(), UnknownCryptoError> {
+    // NOTE: N is a power of two, larger than one.
+    let j = (integer(x)? & N.wrapping_sub(1) as u64) as usize;
+    let row = v.chunks_exact(x.len()).nth(j).ok_or(UnknownCryptoError)?;
+    xor_slices!(row, x);
 
-    let mut j = 0;
-    for i in 0..R {
-        x[i] = u32::from_le_bytes(b[j..j + 4].try_into().unwrap());
-        j += 4;
+    Ok(())
+}
+
+// The length of x and y is 32 * r, b is 128 * r and v is 32 * N * r.
+#[allow(non_snake_case)]
+fn smix(
+    b: &mut [u8],
+    N: usize,
+    v: &mut [u32],
+    x: &mut [u32],
+    y: &mut [u32],
+) -> Result<(), UnknownCryptoError> {
+    let R = x.len();
+    if R == 0 {
+        return Err(UnknownCryptoError);
+    }
+    debug_assert_eq!(R % 32, 0);
+    debug_assert_eq!(R, y.len());
+    debug_assert_eq!(Some(b.len()), R.checked_mul(4));
+    debug_assert_eq!(Some(v.len()), R.checked_mul(N));
+    debug_assert!(N.is_power_of_two() && N >= 2);
+
+    let mut tmp = [0u32; 16];
+
+    for (x, b) in x.iter_mut().zip(array_chunks(b)) {
+        *x = u32::from_le_bytes(*b);
     }
 
-    for i in (0..N).step_by(2) {
-        block_copy(&mut v[i * R..], x, R);
-        block_mix(&mut tmp, x, y, r);
+    let mut rows = v.chunks_exact_mut(R);
+    while let (Some(row_0), Some(row_1)) = (rows.next(), rows.next()) {
+        row_0.copy_from_slice(x);
+        block_mix(&mut tmp, x, y)?;
 
-        block_copy(&mut v[(i + 1) * R..], y, R);
-        block_mix(&mut tmp, y, x, r);
+        row_1.copy_from_slice(y);
+        block_mix(&mut tmp, y, x)?;
     }
 
     for _ in (0..N).step_by(2) {
-        let j = (integer(x, r) & (N - 1) as u64) as usize;
-        block_xor(x, &v[j * R..], R);
-        block_mix(&mut tmp, x, y, r);
+        xor_row(x, N, v)?;
+        block_mix(&mut tmp, x, y)?;
 
-        let j = (integer(y, r) & (N - 1) as u64) as usize;
-        block_xor(y, &v[j * R..], R);
-        block_mix(&mut tmp, y, x, r);
+        xor_row(y, N, v)?;
+        block_mix(&mut tmp, y, x)?;
     }
 
-    let mut j = 0;
-    for v in &x[..R] {
-        b[j..j + 4].copy_from_slice(&v.to_le_bytes());
-        j += 4;
+    for (x, b) in x.iter().zip(array_chunks_mut(b)) {
+        *b = x.to_le_bytes();
     }
+
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -563,16 +603,22 @@ impl Scrypt {
         let r = cost.blocksize as usize;
         let p = cost.parallelism as usize;
 
-        let vlen: usize = 32 * n * r;
-        let mut x = vec![0u32; 32 * r];
-        let mut y = vec![0u32; 32 * r];
+        let xlen: usize = r.checked_mul(32).ok_or(UnknownCryptoError)?;
+        let vlen: usize = xlen.checked_mul(n).ok_or(UnknownCryptoError)?;
+        let mut x = vec![0u32; xlen];
+        let mut y = vec![0u32; xlen];
         let mut v = vec![0u32; vlen];
-        let blen: usize = p * 128 * r;
+        let chunklen: usize = r.checked_mul(128).ok_or(UnknownCryptoError)?;
+        let blen: usize = chunklen.checked_mul(p).ok_or(UnknownCryptoError)?;
         let mut b = zeroize_wrap!(vec![0u8; blen]);
         pbkdf2::Pbkdf2::<pbkdf2::SHA256>::derive_key(password, salt, 1, b.as_mut())?;
 
-        for i in 0..p {
-            smix(&mut b[i * 128 * r..], r, n, &mut v, &mut x, &mut y);
+        if chunklen == 0 {
+            // NOTE: Should never be 0 if [`CostParam`] validated fine
+            return Err(UnknownCryptoError);
+        }
+        for chunk in b.chunks_exact_mut(chunklen) {
+            smix(chunk, n, &mut v, &mut x, &mut y)?;
         }
 
         pbkdf2::Pbkdf2::<pbkdf2::SHA256>::derive_key(password, b.as_ref(), 1, dst_out)?;
@@ -598,6 +644,7 @@ impl Scrypt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::str::FromStr;
 
     #[cfg(all(feature = "serde", feature = "safe_api"))]
     mod test_serde_impls {
@@ -626,6 +673,7 @@ mod tests {
     fn test_get_cost_params() {
         let valid = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let hash = PasswordHash::try_from(valid).unwrap();
+        assert_eq!(PasswordHash::from_str(valid).unwrap(), hash);
         let costp = hash.cost_params();
         assert_eq!(CostParams::new(16, 8, 1).unwrap(), costp);
     }
@@ -825,6 +873,10 @@ mod tests {
             let hash = Scrypt::derive_key_encoded(b"password", b"salt", &cost, 32).unwrap();
             let parsed = PasswordHash::try_from(hash.unprotected_as_ref::<str>()).unwrap();
             assert_eq!(hash, parsed);
+            assert_eq!(
+                PasswordHash::from_str(hash.unprotected_as_ref::<str>()).unwrap(),
+                parsed
+            );
             assert!(Scrypt::verify_encoded(&parsed, b"password").is_ok());
 
             assert!(Scrypt::derive_key_encoded(b"password", b"", &cost, 32).is_err());

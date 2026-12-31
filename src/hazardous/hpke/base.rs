@@ -185,16 +185,21 @@ impl<Kem: HpkeKem, Kdf: HpkeKdf, Aead: HpkeAead> HpkeSuite<Kem, Kdf, Aead> {
         suite_id
     }
 
-    fn compute_nonce(&self) -> Public<Aead::Nonce> {
+    fn compute_nonce(&self) -> Result<Public<Aead::Nonce>, UnknownCryptoError> {
         // "Implementations MAY use a sequence number that is shorter than the nonce length (padding on the left with zero),
         // but MUST raise an error if the sequence number overflows." https://www.rfc-editor.org/rfc/rfc9180.html#section-5.2
         debug_assert!(Aead::NN >= size_of::<u64>());
 
         let mut n = Aead::NONCE_INIT;
-        n.data.as_mut()[Aead::NN - size_of::<u64>()..].copy_from_slice(&self.ctr.to_be_bytes());
+        let (_, seq) = n
+            .data
+            .as_mut()
+            .split_last_chunk_mut::<{ size_of::<u64>() }>()
+            .ok_or(UnknownCryptoError)?;
+        *seq = self.ctr.to_be_bytes();
         xor_slices!(self.base_nonce.as_ref(), n.data.as_mut());
 
-        n
+        Ok(n)
     }
 
     fn would_overflow(&self) -> bool {
@@ -208,7 +213,7 @@ impl<Kem: HpkeKem, Kdf: HpkeKdf, Aead: HpkeAead> HpkeSuite<Kem, Kdf, Aead> {
             return Err(UnknownCryptoError);
         }
 
-        if self.ctr as u128 >= ((1u128 << (8u128 * Aead::NN as u128)) - 1) {
+        if self.ctr as u128 >= const { (1u128 << (8u128 * Aead::NN as u128)) - 1 } {
             // unreachable: Internal u64 counter should have overflowed before this counter has!
             return Err(UnknownCryptoError);
         }
@@ -261,14 +266,12 @@ where
     ) -> Result<Self, UnknownCryptoError> {
         mode.verify_psk_inputs(psk, psk_id)?;
 
-        let outlen = Aead::NK + Aead::NN + Kdf::NH;
+        let outlen = const { Aead::NK + Aead::NN + Kdf::NH };
         debug_assert!(outlen <= KEY_SCHEDULE_MAX);
-        if outlen > KEY_SCHEDULE_MAX {
-            return Err(UnknownCryptoError);
-        }
 
         // [ key || base_nonce || exporter_secret ]
         let mut combined = zeroize_wrap!([0u8; KEY_SCHEDULE_MAX]);
+        let combined = combined.get_mut(..outlen).ok_or(UnknownCryptoError)?;
         Kdf::combine_secrets(
             &Self::suite_id(),
             mode,
@@ -278,20 +281,22 @@ where
             psk_id,
             Aead::NK,
             Aead::NN,
-            &mut combined[..outlen],
+            combined,
         )?;
+        let (key_bytes, rest) = combined
+            .split_at_checked(Aead::NK)
+            .ok_or(UnknownCryptoError)?;
+        let (base_nonce_bytes, exporter_secret_bytes) =
+            rest.split_at_checked(Aead::NN).ok_or(UnknownCryptoError)?;
 
         let mut key = Aead::KEY_INIT;
         let mut base_nonce = Aead::NONCE_INIT;
         let mut exporter_secret = Kdf::EXPORTER_SECRET_INIT;
-        key.data.as_mut().copy_from_slice(&combined[..Aead::NK]);
-        base_nonce
-            .data
-            .as_mut()
-            .copy_from_slice(&combined[Aead::NK..Aead::NK + Aead::NN]);
+        key.data.as_mut().copy_from_slice(key_bytes);
+        base_nonce.data.as_mut().copy_from_slice(base_nonce_bytes);
         exporter_secret
             .as_mut()
-            .copy_from_slice(&combined[Aead::NK + Aead::NN..outlen]);
+            .copy_from_slice(exporter_secret_bytes);
 
         Ok(Self {
             key,
@@ -396,7 +401,7 @@ where
             return Err(UnknownCryptoError);
         }
 
-        let nonce = self.compute_nonce();
+        let nonce = self.compute_nonce()?;
         Aead::seal(&self.key, &nonce, plaintext, aad, out)?;
 
         self.increment_seq()
@@ -413,7 +418,7 @@ where
             return Err(UnknownCryptoError);
         }
 
-        let nonce = self.compute_nonce();
+        let nonce = self.compute_nonce()?;
         Aead::open(&self.key, &nonce, ciphertext, aad, out)?;
 
         self.increment_seq()

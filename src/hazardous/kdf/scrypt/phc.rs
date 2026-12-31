@@ -32,6 +32,7 @@ use crate::{
     },
 };
 use core::fmt::Debug;
+use core::str::FromStr;
 use ct_codecs::{Base64NoPadding, Encoder};
 use subtle::ConstantTimeEq;
 
@@ -99,10 +100,10 @@ impl ScryptPhc {
     }
 }
 
-impl TryFrom<&str> for ScryptPhc {
-    type Error = UnknownCryptoError;
+impl FromStr for ScryptPhc {
+    type Err = UnknownCryptoError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         use ct_codecs::{Base64NoPadding, Decoder};
 
         if value.contains(' ') {
@@ -148,12 +149,13 @@ impl TryFrom<&str> for ScryptPhc {
         };
 
         CostParams::validate_cost_parameters(logn, blocksize, parallelism)?;
-        let salt = Base64NoPadding::decode_to_vec(parts.next().unwrap(), None)?;
+        let salt = Base64NoPadding::decode_to_vec(parts.next().ok_or(UnknownCryptoError)?, None)?;
         // NOTE(brycx): This is not an RFC limitation but rather one for more stable and predictable parsing.
         if salt.is_empty() {
             return Err(UnknownCryptoError);
         }
-        let password_hash_raw = Base64NoPadding::decode_to_vec(parts.next().unwrap(), None)?;
+        let password_hash_raw =
+            Base64NoPadding::decode_to_vec(parts.next().ok_or(UnknownCryptoError)?, None)?;
         // NOTE(brycx): This is not an RFC limitation but rather one for more stable and predictable parsing.
         // Unlike Argon2, scrypt does not bind to the output length, so this
         // needs to be a minimum as is defined in P-H-C.
@@ -182,7 +184,7 @@ impl UnprotectedAsRef<str> for ScryptPhc {
 impl TryFromBytes for ScryptPhc {
     fn try_from_bytes(bytes: &[u8]) -> Result<Self, UnknownCryptoError> {
         if let Ok(bytesstr) = str::from_utf8(bytes) {
-            Self::try_from(bytesstr)
+            Self::from_str(bytesstr)
         } else {
             Err(UnknownCryptoError)
         }
@@ -232,7 +234,7 @@ mod test {
     #[test]
     fn test_valid_encoded_password() {
         let valid = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
-        assert!(ScryptPhc::try_from(valid).is_ok());
+        assert!(ScryptPhc::from_str(valid).is_ok());
     }
 
     #[test]
@@ -242,10 +244,10 @@ mod test {
         let third_missing = "$scrypt$ln=16,r=8,p=1aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let fourth_missing = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1QnFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
 
-        assert!(ScryptPhc::try_from(first_missing).is_err());
-        assert!(ScryptPhc::try_from(second_missing).is_err());
-        assert!(ScryptPhc::try_from(third_missing).is_err());
-        assert!(ScryptPhc::try_from(fourth_missing).is_err());
+        assert!(ScryptPhc::from_str(first_missing).is_err());
+        assert!(ScryptPhc::from_str(second_missing).is_err());
+        assert!(ScryptPhc::from_str(third_missing).is_err());
+        assert!(ScryptPhc::from_str(fourth_missing).is_err());
     }
 
     #[test]
@@ -253,8 +255,8 @@ mod test {
         let first_missing = "$scrypt$ln=16r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let second_missing = "$scrypt$ln=16,r=8p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
 
-        assert!(ScryptPhc::try_from(first_missing).is_err());
-        assert!(ScryptPhc::try_from(second_missing).is_err());
+        assert!(ScryptPhc::from_str(first_missing).is_err());
+        assert!(ScryptPhc::from_str(second_missing).is_err());
     }
 
     #[test]
@@ -263,9 +265,9 @@ mod test {
         let second_missing = "$scrypt$ln=16,r8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let third_missing = "$scrypt$ln=16,r=8,p1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
 
-        assert!(ScryptPhc::try_from(first_missing).is_err());
-        assert!(ScryptPhc::try_from(second_missing).is_err());
-        assert!(ScryptPhc::try_from(third_missing).is_err());
+        assert!(ScryptPhc::from_str(first_missing).is_err());
+        assert!(ScryptPhc::from_str(second_missing).is_err());
+        assert!(ScryptPhc::from_str(third_missing).is_err());
     }
 
     #[test]
@@ -274,9 +276,9 @@ mod test {
         let second = " $scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let third = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E ";
 
-        assert!(ScryptPhc::try_from(first).is_err());
-        assert!(ScryptPhc::try_from(second).is_err());
-        assert!(ScryptPhc::try_from(third).is_err());
+        assert!(ScryptPhc::from_str(first).is_err());
+        assert!(ScryptPhc::from_str(second).is_err());
+        assert!(ScryptPhc::from_str(third).is_err());
     }
 
     #[test]
@@ -287,10 +289,10 @@ mod test {
         let nothing =
             "$$ln=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(ScryptPhc::try_from(argon2d).is_err());
-        assert!(ScryptPhc::try_from(scrypt).is_err());
-        assert!(ScryptPhc::try_from(scryptd).is_err());
-        assert!(ScryptPhc::try_from(nothing).is_err());
+        assert!(ScryptPhc::from_str(argon2d).is_err());
+        assert!(ScryptPhc::from_str(scrypt).is_err());
+        assert!(ScryptPhc::from_str(scryptd).is_err());
+        assert!(ScryptPhc::from_str(nothing).is_err());
     }
 
     #[test]
@@ -301,11 +303,11 @@ mod test {
         let salt_first = "$cHBwcHBwcHBwcHBwcHBwcA$scrypt$ln=32,r=3,p=1$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let pass_first = "$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA$scrypt$ln=64,r=3,p=1$cHBwcHBwcHBwcHBwcHBwcA";
 
-        assert!(ScryptPhc::try_from(t_before_m).is_err());
-        assert!(ScryptPhc::try_from(p_before_t).is_err());
-        assert!(ScryptPhc::try_from(p_before_m).is_err());
-        assert!(ScryptPhc::try_from(salt_first).is_err());
-        assert!(ScryptPhc::try_from(pass_first).is_err());
+        assert!(ScryptPhc::from_str(t_before_m).is_err());
+        assert!(ScryptPhc::from_str(p_before_t).is_err());
+        assert!(ScryptPhc::from_str(p_before_m).is_err());
+        assert!(ScryptPhc::from_str(salt_first).is_err());
+        assert!(ScryptPhc::from_str(pass_first).is_err());
     }
 
     #[test]
@@ -313,8 +315,8 @@ mod test {
         let exact = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let nothing = "$scrypt$ln=16,r=8,p=1$$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
 
-        assert!(ScryptPhc::try_from(exact).is_ok());
-        assert!(ScryptPhc::try_from(nothing).is_err());
+        assert!(ScryptPhc::from_str(exact).is_ok());
+        assert!(ScryptPhc::from_str(nothing).is_err());
     }
 
     #[test]
@@ -325,18 +327,18 @@ mod test {
         let below_min = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNl";
         let exact_min = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldA";
 
-        assert!(ScryptPhc::try_from(exact).is_ok());
-        assert!(ScryptPhc::try_from(nothing).is_err());
-        assert!(ScryptPhc::try_from(one).is_err());
-        assert!(ScryptPhc::try_from(below_min).is_err());
-        assert!(ScryptPhc::try_from(exact_min).is_ok());
+        assert!(ScryptPhc::from_str(exact).is_ok());
+        assert!(ScryptPhc::from_str(nothing).is_err());
+        assert!(ScryptPhc::from_str(one).is_err());
+        assert!(ScryptPhc::from_str(below_min).is_err());
+        assert!(ScryptPhc::from_str(exact_min).is_ok());
     }
 
     #[test]
     fn test_bad_encoding_bad_parsing_integers() {
         let j_instead_of_mem = "$scrypt$ln=j,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
 
-        assert!(ScryptPhc::try_from(j_instead_of_mem).is_err());
+        assert!(ScryptPhc::from_str(j_instead_of_mem).is_err());
     }
 
     #[test]
@@ -344,15 +346,15 @@ mod test {
         // Nothing should precede "$scrypt"
         let non_empty_first = "apples$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
 
-        assert!(ScryptPhc::try_from(non_empty_first).is_err());
+        assert!(ScryptPhc::from_str(non_empty_first).is_err());
     }
 
     #[test]
     fn test_bad_encoding_bad_p() {
         let p_is_j = "$scrypt$ln=16,r=8,j=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let p_gone = "$scrypt$ln=16,r=8,=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
-        assert!(ScryptPhc::try_from(p_is_j).is_err());
-        assert!(ScryptPhc::try_from(p_gone).is_err());
+        assert!(ScryptPhc::from_str(p_is_j).is_err());
+        assert!(ScryptPhc::from_str(p_gone).is_err());
     }
 
     #[test]
@@ -366,10 +368,10 @@ mod test {
         let invalid1 = "$scrypt$ln=16,r=08,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
         let invalid2 = "$scrypt$ln=16,r=8,p=01$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E";
 
-        assert!(ScryptPhc::try_from(valid).is_ok());
-        assert!(ScryptPhc::try_from(invalid0).is_err());
-        assert!(ScryptPhc::try_from(invalid1).is_err());
-        assert!(ScryptPhc::try_from(invalid2).is_err());
+        assert!(ScryptPhc::from_str(valid).is_ok());
+        assert!(ScryptPhc::from_str(invalid0).is_err());
+        assert!(ScryptPhc::from_str(invalid1).is_err());
+        assert!(ScryptPhc::from_str(invalid2).is_err());
     }
 
     #[test]
@@ -392,7 +394,7 @@ mod test {
     #[cfg(feature = "safe_api")]
     // format! is only available with std
     fn test_state_omitted_debug() {
-        let phc = ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
+        let phc = ScryptPhc::from_str("$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
 
         let test_debug_contents = format!("{:?}", phc);
         assert!(test_debug_contents.contains(&format!("{:?}", phc.variant)));
@@ -406,9 +408,9 @@ mod test {
 
     #[test]
     fn test_partial_eq() {
-        let phc0 = ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
-        let phc1 = ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
-        let phc2 = ScryptPhc::try_from("$scrypt$ln=16,r=4,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
+        let phc0 = ScryptPhc::from_str("$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
+        let phc1 = ScryptPhc::from_str("$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
+        let phc2 = ScryptPhc::from_str("$scrypt$ln=16,r=4,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").unwrap();
 
         assert_eq!(phc0, phc1);
         assert_ne!(phc1, phc2);
@@ -416,41 +418,41 @@ mod test {
 
     #[test]
     fn test_sign_parsing() {
-        assert!(ScryptPhc::try_from("$scrypt$ln=+16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=+8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=+1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=+16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=+8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p=+1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
 
-        assert!(ScryptPhc::try_from("$scrypt$ln=016,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=0016,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=00016,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=016,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=0016,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=00016,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
 
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=08,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=008,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=0008,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=08,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=008,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=0008,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
 
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=01$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=001$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=0001$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p=01$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p=001$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p=0001$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
     }
 
     #[test]
     fn test_swapped_comma_equals_parsing() {
-        assert!(ScryptPhc::try_from("$scrypt$ln,16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16=r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r,8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8=p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln,16=r,8=p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln,16,r,8,p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16=r=8=p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln,16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16=r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r,8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8=p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln,16=r,8=p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln,16,r,8,p,1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16=r=8=p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
     }
 
     #[test]
     fn test_extra_parameters_rejected() {
         // Only ln, r and p are defined; a fourth parameter (or a trailing
         // comma producing an empty one) must not be silently ignored.
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1,x=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1,$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
-        assert!(ScryptPhc::try_from("$scrypt$ln=16,r=8,p=1,p=2$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p=1,x=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p=1,$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
+        assert!(ScryptPhc::from_str("$scrypt$ln=16,r=8,p=1,p=2$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E").is_err());
     }
 }

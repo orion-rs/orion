@@ -31,6 +31,7 @@ use crate::{
         },
         hash::sha3::shake256::Shake256,
     },
+    util::{array_chunks, array_chunks_mut},
 };
 use core::{fmt::Debug, marker::PhantomData};
 use subtle::{Choice, ConstantTimeEq, ConstantTimeGreater};
@@ -48,7 +49,7 @@ pub mod fe;
 pub(crate) mod sampling;
 
 pub(crate) const fn bitlen(a: u32) -> u32 {
-    u32::BITS - a.leading_zeros()
+    u32::BITS.wrapping_sub(a.leading_zeros())
 }
 
 #[test]
@@ -135,10 +136,11 @@ pub trait MlDsaParameters: Debug + Sized {
     /// FIPS-204, Algorithm 28.
     fn bitpack_polynomial_z(z: &RingElement, out: &mut [u8]);
 
+    #[allow(clippy::chunks_exact_to_as_chunks)] // Self::CONST does not work on as_chunks_mut
     /// FIPS-204, Algorithm 28.
     fn w1_encode<const K: usize>(w1: &Vector<K>, out: &mut [u8]) {
         debug_assert_eq!(K, Self::DIM_K);
-        debug_assert_eq!(out.len(), K * Self::W1_BITPACK_SIZE);
+        debug_assert_eq!(out.len(), const { K * Self::W1_BITPACK_SIZE });
 
         for (poly, chunk) in w1
             .elems
@@ -156,24 +158,23 @@ pub trait MlDsaParameters: Debug + Sized {
         debug_assert_eq!(out.len(), Self::D_BITPACK_SIZE);
 
         let fe_2power12 = FieldElement::new(1 << 12);
-        for i in 0..256 / 8 {
-            let mut t = [0u32; 8];
-            for (j, slot) in t.iter_mut().enumerate() {
-                *slot = (fe_2power12 - &w.coefficients[8 * i + j]).0;
-            }
-            out[13 * i] = t[0] as u8;
-            out[13 * i + 1] = ((t[0] >> 8) | (t[1] << 5)) as u8;
-            out[13 * i + 2] = (t[1] >> 3) as u8;
-            out[13 * i + 3] = ((t[1] >> 11) | (t[2] << 2)) as u8;
-            out[13 * i + 4] = ((t[2] >> 6) | (t[3] << 7)) as u8;
-            out[13 * i + 5] = (t[3] >> 1) as u8;
-            out[13 * i + 6] = ((t[3] >> 9) | (t[4] << 4)) as u8;
-            out[13 * i + 7] = (t[4] >> 4) as u8;
-            out[13 * i + 8] = ((t[4] >> 12) | (t[5] << 1)) as u8;
-            out[13 * i + 9] = ((t[5] >> 7) | (t[6] << 6)) as u8;
-            out[13 * i + 10] = (t[6] >> 2) as u8;
-            out[13 * i + 11] = ((t[6] >> 10) | (t[7] << 3)) as u8;
-            out[13 * i + 12] = (t[7] >> 5) as u8;
+        for (out, coeffs) in
+            array_chunks_mut::<_, 13>(out).zip(array_chunks::<_, 8>(&w.coefficients))
+        {
+            let t = coeffs.map(|coeff| (fe_2power12 - &coeff).0);
+            out[0] = t[0] as u8;
+            out[1] = ((t[0] >> 8) | (t[1] << 5)) as u8;
+            out[2] = (t[1] >> 3) as u8;
+            out[3] = ((t[1] >> 11) | (t[2] << 2)) as u8;
+            out[4] = ((t[2] >> 6) | (t[3] << 7)) as u8;
+            out[5] = (t[3] >> 1) as u8;
+            out[6] = ((t[3] >> 9) | (t[4] << 4)) as u8;
+            out[7] = (t[4] >> 4) as u8;
+            out[8] = ((t[4] >> 12) | (t[5] << 1)) as u8;
+            out[9] = ((t[5] >> 7) | (t[6] << 6)) as u8;
+            out[10] = (t[6] >> 2) as u8;
+            out[11] = ((t[6] >> 10) | (t[7] << 3)) as u8;
+            out[12] = (t[7] >> 5) as u8;
         }
     }
 
@@ -184,17 +185,18 @@ pub trait MlDsaParameters: Debug + Sized {
         debug_assert_eq!(v.len(), Self::D_BITPACK_SIZE);
 
         let fe_2power12 = FieldElement::new(1 << 12);
-        for (fe, blk) in w.coefficients.chunks_exact_mut(8).zip(v.chunks_exact(13)) {
-            let b = |k: usize| blk[k] as u32;
+        for (fe, blk) in array_chunks_mut::<_, 8>(&mut w.coefficients).zip(array_chunks::<_, 13>(v))
+        {
+            let b = blk.map(u32::from);
             let t = [
-                b(0) | (b(1) << 8),
-                (b(1) >> 5) | (b(2) << 3) | (b(3) << 11),
-                (b(3) >> 2) | (b(4) << 6),
-                (b(4) >> 7) | (b(5) << 1) | (b(6) << 9),
-                (b(6) >> 4) | (b(7) << 4) | (b(8) << 12),
-                (b(8) >> 1) | (b(9) << 7),
-                (b(9) >> 6) | (b(10) << 2) | (b(11) << 10),
-                (b(11) >> 3) | (b(12) << 5),
+                b[0] | (b[1] << 8),
+                (b[1] >> 5) | (b[2] << 3) | (b[3] << 11),
+                (b[3] >> 2) | (b[4] << 6),
+                (b[4] >> 7) | (b[5] << 1) | (b[6] << 9),
+                (b[6] >> 4) | (b[7] << 4) | (b[8] << 12),
+                (b[8] >> 1) | (b[9] << 7),
+                (b[9] >> 6) | (b[10] << 2) | (b[11] << 10),
+                (b[11] >> 3) | (b[12] << 5),
             ];
             for (dst, &tj) in fe.iter_mut().zip(t.iter()) {
                 *dst = fe_2power12 - &FieldElement::new(tj & 0x1FFF);
@@ -206,25 +208,32 @@ pub trait MlDsaParameters: Debug + Sized {
     fn pk_encode<const PK_ENCODED_SIZE: usize>(
         rho: &[u8],
         t1: &[RingElement],
-    ) -> [u8; PK_ENCODED_SIZE] {
+    ) -> Result<[u8; PK_ENCODED_SIZE], UnknownCryptoError> {
         debug_assert_eq!(rho.len(), 32);
         debug_assert_eq!(PK_ENCODED_SIZE, Self::PUBLIC_KEY_SIZE);
 
         let mut pk = [0u8; PK_ENCODED_SIZE];
-        pk[..32].copy_from_slice(rho);
+        let (pk_rho, pk_t1) = pk.split_first_chunk_mut::<32>().ok_or(UnknownCryptoError)?;
+        pk_rho.copy_from_slice(rho);
 
-        for (idx, encpoly) in (0..Self::DIM_K).zip(pk[32..].chunks_exact_mut(320)) {
-            for i in 0..256 / 4 {
-                let c = |k: usize| t1[idx].coefficients[4 * i + k].0;
-                encpoly[5 * i] = c(0) as u8;
-                encpoly[5 * i + 1] = ((c(0) >> 8) | (c(1) << 2)) as u8;
-                encpoly[5 * i + 2] = ((c(1) >> 6) | (c(2) << 4)) as u8;
-                encpoly[5 * i + 3] = ((c(2) >> 4) | (c(3) << 6)) as u8;
-                encpoly[5 * i + 4] = (c(3) >> 2) as u8;
+        for (poly, encpoly) in t1
+            .iter()
+            .take(Self::DIM_K)
+            .zip(array_chunks_mut::<_, 320>(pk_t1))
+        {
+            for (out, coeffs) in
+                array_chunks_mut::<_, 5>(encpoly).zip(array_chunks::<_, 4>(&poly.coefficients))
+            {
+                let c = coeffs.map(|coeff| coeff.0);
+                out[0] = c[0] as u8;
+                out[1] = ((c[0] >> 8) | (c[1] << 2)) as u8;
+                out[2] = ((c[1] >> 6) | (c[2] << 4)) as u8;
+                out[3] = ((c[2] >> 4) | (c[3] << 6)) as u8;
+                out[4] = (c[3] >> 2) as u8;
             }
         }
 
-        pk
+        Ok(pk)
     }
 
     /// FIPS-204, Algorithm 23.
@@ -233,28 +242,26 @@ pub trait MlDsaParameters: Debug + Sized {
             return Err(UnknownCryptoError);
         }
 
-        let mut rho = [0u8; 32];
-        rho.copy_from_slice(&pk[..32]);
+        let (rho, t1_bytes) = pk.split_first_chunk::<32>().ok_or(UnknownCryptoError)?;
 
         let mut t1 = Vector::<K>::zero();
 
-        for (idx, encpoly) in (0..Self::DIM_K).zip(pk[32..].chunks_exact(320)) {
-            for (fe, blk) in t1[idx]
-                .coefficients
-                .chunks_exact_mut(4)
-                .zip(encpoly.chunks_exact(5))
+        for (poly, encpoly) in t1.elems.iter_mut().zip(array_chunks::<_, 320>(t1_bytes)) {
+            for (fe, blk) in
+                array_chunks_mut::<_, 4>(&mut poly.coefficients).zip(array_chunks::<_, 5>(encpoly))
             {
-                let c = |k: usize| blk[k] as u32;
-                fe[0].0 = (c(0) | (c(1) << 8)) & 0x3FF;
-                fe[1].0 = ((c(1) >> 2) | (c(2) << 6)) & 0x3FF;
-                fe[2].0 = ((c(2) >> 4) | (c(3) << 4)) & 0x3FF;
-                fe[3].0 = ((c(3) >> 6) | (c(4) << 2)) & 0x3FF;
+                let c = blk.map(u32::from);
+                fe[0].0 = (c[0] | (c[1] << 8)) & 0x3FF;
+                fe[1].0 = ((c[1] >> 2) | (c[2] << 6)) & 0x3FF;
+                fe[2].0 = ((c[2] >> 4) | (c[3] << 4)) & 0x3FF;
+                fe[3].0 = ((c[3] >> 6) | (c[4] << 2)) & 0x3FF;
             }
         }
 
-        Ok((rho, t1))
+        Ok((*rho, t1))
     }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)] // Self::CONST does not work on as_chunks_mut
     /// FIPS-204, Algorithm 24.
     fn sk_encode<const SK_ENCODED_SIZE: usize, const K: usize, const L: usize>(
         rho: &[u8],
@@ -263,7 +270,7 @@ pub trait MlDsaParameters: Debug + Sized {
         s1: &[RingElement],
         s2: &[RingElement],
         t0: &[RingElement],
-    ) -> [u8; SK_ENCODED_SIZE] {
+    ) -> Result<[u8; SK_ENCODED_SIZE], UnknownCryptoError> {
         debug_assert_eq!(rho.len(), 32);
         debug_assert_eq!(k.len(), 32);
         debug_assert_eq!(tr.len(), 64);
@@ -272,34 +279,45 @@ pub trait MlDsaParameters: Debug + Sized {
         debug_assert_eq!(t0.len(), Self::DIM_K);
         debug_assert_eq!(SK_ENCODED_SIZE, Self::PRIVATE_KEY_SIZE);
 
-        let mut read: usize = 0;
         let mut sk = [0u8; SK_ENCODED_SIZE];
+        let (sk_rho, rest) = sk.split_first_chunk_mut::<32>().ok_or(UnknownCryptoError)?;
+        let (sk_k, rest) = rest
+            .split_first_chunk_mut::<32>()
+            .ok_or(UnknownCryptoError)?;
+        let (sk_tr, rest) = rest
+            .split_first_chunk_mut::<64>()
+            .ok_or(UnknownCryptoError)?;
+        let (sk_s1, rest) = rest
+            .split_at_mut_checked(const { Self::ETA_BITPACK_SIZE * Self::DIM_L })
+            .ok_or(UnknownCryptoError)?;
+        let (sk_s2, sk_t0) = rest
+            .split_at_mut_checked(const { Self::ETA_BITPACK_SIZE * Self::DIM_K })
+            .ok_or(UnknownCryptoError)?;
+        debug_assert_eq!(sk_t0.len(), const { Self::D_BITPACK_SIZE * Self::DIM_K });
 
-        sk[read..32].copy_from_slice(rho);
-        read += 32;
-        sk[read..read + 32].copy_from_slice(k);
-        read += 32;
-        sk[read..read + 64].copy_from_slice(tr);
-        read += 64;
-
-        for w in s1.iter().take(Self::DIM_L) {
-            Self::bitpack_ring_element_eta(w, &mut sk[read..read + Self::ETA_BITPACK_SIZE]);
-            read += Self::ETA_BITPACK_SIZE;
+        sk_rho.copy_from_slice(rho);
+        sk_k.copy_from_slice(k);
+        sk_tr.copy_from_slice(tr);
+        for (w, out) in s1
+            .iter()
+            .zip(sk_s1.chunks_exact_mut(Self::ETA_BITPACK_SIZE))
+        {
+            Self::bitpack_ring_element_eta(w, out);
         }
-        for w in s2.iter().take(Self::DIM_K) {
-            Self::bitpack_ring_element_eta(w, &mut sk[read..read + Self::ETA_BITPACK_SIZE]);
-            read += Self::ETA_BITPACK_SIZE;
+        for (w, out) in s2
+            .iter()
+            .zip(sk_s2.chunks_exact_mut(Self::ETA_BITPACK_SIZE))
+        {
+            Self::bitpack_ring_element_eta(w, out);
         }
-        for w in t0.iter().take(Self::DIM_K) {
-            Self::bitpack_ring_element_d(w, &mut sk[read..read + Self::D_BITPACK_SIZE]);
-            read += Self::D_BITPACK_SIZE;
+        for (w, out) in t0.iter().zip(sk_t0.chunks_exact_mut(Self::D_BITPACK_SIZE)) {
+            Self::bitpack_ring_element_d(w, out);
         }
 
-        debug_assert_eq!(read, SK_ENCODED_SIZE);
-
-        sk
+        Ok(sk)
     }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)] // Self::CONST does not work on as_chunks_mut
     #[allow(clippy::type_complexity)]
     /// FIPS-204, Algorithm 25.
     fn sk_decode<const K: usize, const L: usize>(
@@ -319,65 +337,79 @@ pub trait MlDsaParameters: Debug + Sized {
             return Err(UnknownCryptoError);
         }
 
-        let mut rho = [0u8; 32];
-        let mut k = [0u8; 32];
-        let mut tr = [0u8; 64];
+        let (rho, rest) = sk.split_first_chunk::<32>().ok_or(UnknownCryptoError)?;
+        let (k, rest) = rest.split_first_chunk::<32>().ok_or(UnknownCryptoError)?;
+        let (tr, rest) = rest.split_first_chunk::<64>().ok_or(UnknownCryptoError)?;
+        let (sk_s1, rest) = rest
+            .split_at_checked(const { Self::ETA_BITPACK_SIZE * Self::DIM_L })
+            .ok_or(UnknownCryptoError)?;
+        let (sk_s2, sk_t0) = rest
+            .split_at_checked(const { Self::ETA_BITPACK_SIZE * Self::DIM_K })
+            .ok_or(UnknownCryptoError)?;
+
         let mut s1 = Vector::<L>::zero();
         let mut s2 = Vector::<K>::zero();
         let mut t0 = Vector::<K>::zero();
 
-        let mut read: usize = 0;
-        rho.copy_from_slice(&sk[read..read + 32]);
-        read += 32;
-        k.copy_from_slice(&sk[read..read + 32]);
-        read += 32;
-        tr.copy_from_slice(&sk[read..read + 64]);
-        read += 64;
-
+        let eta_bound = const { Self::ETA as u32 + 1 };
         let mut reject_outside_bound = Choice::from(0u8);
 
-        for s1i in s1.elems.iter_mut() {
-            Self::bitunpack_ring_element_eta(&sk[read..read + Self::ETA_BITPACK_SIZE], s1i);
-            reject_outside_bound |= s1i.is_outside_bound(Self::ETA as u32 + 1);
-            read += Self::ETA_BITPACK_SIZE;
+        for (s1i, bytes) in s1
+            .elems
+            .iter_mut()
+            .zip(sk_s1.chunks_exact(Self::ETA_BITPACK_SIZE))
+        {
+            Self::bitunpack_ring_element_eta(bytes, s1i);
+            reject_outside_bound |= s1i.is_outside_bound(eta_bound);
         }
-        for s2i in s2.elems.iter_mut() {
-            Self::bitunpack_ring_element_eta(&sk[read..read + Self::ETA_BITPACK_SIZE], s2i);
-            reject_outside_bound |= s2i.is_outside_bound(Self::ETA as u32 + 1);
-            read += Self::ETA_BITPACK_SIZE;
+        for (s2i, bytes) in s2
+            .elems
+            .iter_mut()
+            .zip(sk_s2.chunks_exact(Self::ETA_BITPACK_SIZE))
+        {
+            Self::bitunpack_ring_element_eta(bytes, s2i);
+            reject_outside_bound |= s2i.is_outside_bound(eta_bound);
         }
-        for t0i in t0.elems.iter_mut() {
-            Self::bitunpack_ring_element_d(&sk[read..read + Self::D_BITPACK_SIZE], t0i);
-            read += Self::D_BITPACK_SIZE;
+        for (t0i, bytes) in t0
+            .elems
+            .iter_mut()
+            .zip(sk_t0.chunks_exact(Self::D_BITPACK_SIZE))
+        {
+            Self::bitunpack_ring_element_d(bytes, t0i);
         }
 
         if reject_outside_bound.into() {
             return Err(UnknownCryptoError);
         }
 
-        Ok((rho, k, tr, s1, s2, t0))
+        Ok((*rho, *k, *tr, s1, s2, t0))
     }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)] // Self::CONST does not work on as_chunks_mut
     /// FIPS-204, Algorithm 26.
     fn sig_encode<const K: usize, const L: usize, const COMMITHASH_LEN: usize>(
         c_tilde: &[u8],
         z: &Vector<L>,
         h: &Hint<K>,
         out: &mut [u8],
-    ) {
+    ) -> Result<(), UnknownCryptoError> {
         debug_assert_eq!(
             Self::SIGNATURE_SIZE,
-            (Self::Z_BITPACK_SIZE * L) + COMMITHASH_LEN + Self::OMEGA as usize + K
+            const { (Self::Z_BITPACK_SIZE * L) + COMMITHASH_LEN + Self::OMEGA as usize + K }
         );
         debug_assert_eq!(c_tilde.len(), COMMITHASH_LEN);
         debug_assert_eq!(
             out.len(),
-            (Self::Z_BITPACK_SIZE * L) + COMMITHASH_LEN + Self::OMEGA as usize + K
+            const { (Self::Z_BITPACK_SIZE * L) + COMMITHASH_LEN + Self::OMEGA as usize + K }
         );
 
-        let (cpart, rem) = out.split_at_mut(COMMITHASH_LEN);
+        let (cpart, rem) = out
+            .split_at_mut_checked(COMMITHASH_LEN)
+            .ok_or(UnknownCryptoError)?;
         cpart.copy_from_slice(c_tilde);
-        let (zpart, hpart) = rem.split_at_mut(Self::Z_BITPACK_SIZE * L);
+        let (zpart, hpart) = rem
+            .split_at_mut_checked(const { Self::Z_BITPACK_SIZE * L })
+            .ok_or(UnknownCryptoError)?;
         for (p, c) in z
             .elems
             .iter()
@@ -386,24 +418,29 @@ pub trait MlDsaParameters: Debug + Sized {
             Self::bitpack_polynomial_z(p, c);
         }
 
-        h.hint_bitpack::<Self>(hpart);
+        h.hint_bitpack::<Self>(hpart)
     }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)] // Self::CONST does not work on as_chunks_mut
     /// FIPS-204, Algorithm 27.
     fn sig_decode<const K: usize, const L: usize, const COMMITHASH_LEN: usize>(
         sigma: &[u8],
     ) -> Result<([u8; COMMITHASH_LEN], Vector<L>, Hint<K>), UnknownCryptoError> {
         debug_assert_eq!(
             Self::SIGNATURE_SIZE,
-            (Self::Z_BITPACK_SIZE * L) + COMMITHASH_LEN + Self::OMEGA as usize + K
+            const { (Self::Z_BITPACK_SIZE * L) + COMMITHASH_LEN + Self::OMEGA as usize + K }
         );
 
         if sigma.len() != Self::SIGNATURE_SIZE {
             return Err(UnknownCryptoError);
         }
 
-        let (c_tilde, rem) = sigma.split_at(COMMITHASH_LEN);
-        let (polyparts, hintparts) = rem.split_at(Self::Z_BITPACK_SIZE * L);
+        let (c_tilde, rem) = sigma
+            .split_at_checked(COMMITHASH_LEN)
+            .ok_or(UnknownCryptoError)?;
+        let (polyparts, hintparts) = rem
+            .split_at_checked(const { Self::Z_BITPACK_SIZE * L })
+            .ok_or(UnknownCryptoError)?;
 
         let mut z = Vector::<L>::zero();
         for (p, c) in z
@@ -457,13 +494,13 @@ impl MlDsaParameters for MlDsa44 {
         debug_assert_eq!(v.len(), 576);
         let fe_gamma1 = FieldElement::new(Self::GAMMA_1);
 
-        for (a, blk) in w.coefficients.chunks_exact_mut(4).zip(v.chunks_exact(9)) {
-            let b = |k: usize| blk[k] as u32;
+        for (a, blk) in array_chunks_mut::<_, 4>(&mut w.coefficients).zip(array_chunks::<_, 9>(v)) {
+            let b = blk.map(u32::from);
             let t = [
-                b(0) | (b(1) << 8) | (b(2) << 16),
-                (b(2) >> 2) | (b(3) << 6) | (b(4) << 14),
-                (b(4) >> 4) | (b(5) << 4) | (b(6) << 12),
-                (b(6) >> 6) | (b(7) << 2) | (b(8) << 10),
+                b[0] | (b[1] << 8) | (b[2] << 16),
+                (b[2] >> 2) | (b[3] << 6) | (b[4] << 14),
+                (b[4] >> 4) | (b[5] << 4) | (b[6] << 12),
+                (b[6] >> 6) | (b[7] << 2) | (b[8] << 10),
             ];
             for (dst, &tj) in a.iter_mut().zip(t.iter()) {
                 *dst = fe_gamma1 - &FieldElement::new(tj & 0x3FFFF);
@@ -474,29 +511,30 @@ impl MlDsaParameters for MlDsa44 {
     fn bitpack_ring_element_eta(w: &RingElement, out: &mut [u8]) {
         debug_assert_eq!(out.len(), Self::ETA_BITPACK_SIZE);
         let fe_eta = FieldElement::new(Self::ETA as u32);
-        for i in 0..256 / 8 {
-            let subat = |k: usize| fe_eta - &w.coefficients[8 * i + k];
-            out[3 * i] = (subat(0).0 | (subat(1).0 << 3) | (subat(2).0 << 6)) as u8;
-            out[3 * i + 1] =
-                ((subat(2).0 >> 2) | (subat(3).0 << 1) | (subat(4).0 << 4) | (subat(5).0 << 7))
-                    as u8;
-            out[3 * i + 2] = ((subat(5).0 >> 1) | (subat(6).0 << 2) | (subat(7).0 << 5)) as u8;
+        for (out, coeffs) in
+            array_chunks_mut::<_, 3>(out).zip(array_chunks::<_, 8>(&w.coefficients))
+        {
+            let t = coeffs.map(|coeff| (fe_eta - &coeff).0);
+            out[0] = (t[0] | (t[1] << 3) | (t[2] << 6)) as u8;
+            out[1] = ((t[2] >> 2) | (t[3] << 1) | (t[4] << 4) | (t[5] << 7)) as u8;
+            out[2] = ((t[5] >> 1) | (t[6] << 2) | (t[7] << 5)) as u8;
         }
     }
 
     fn bitunpack_ring_element_eta(v: &[u8], w: &mut RingElement) {
         debug_assert_eq!(v.len(), Self::ETA_BITPACK_SIZE);
         let fe_eta = FieldElement::new(Self::ETA as u32);
-        for (fe, blk) in w.coefficients.chunks_exact_mut(8).zip(v.chunks_exact(3)) {
-            let b = |k: usize| blk[k] as u32;
-            fe[0] = fe_eta - &FieldElement::new(b(0) & 7);
-            fe[1] = fe_eta - &FieldElement::new((b(0) >> 3) & 7);
-            fe[2] = fe_eta - &FieldElement::new((b(0) >> 6) | ((b(1) << 2) & 4));
-            fe[3] = fe_eta - &FieldElement::new((b(1) >> 1) & 7);
-            fe[4] = fe_eta - &FieldElement::new((b(1) >> 4) & 7);
-            fe[5] = fe_eta - &FieldElement::new((b(1) >> 7) | ((b(2) << 1) & 6));
-            fe[6] = fe_eta - &FieldElement::new((b(2) >> 2) & 7);
-            fe[7] = fe_eta - &FieldElement::new((b(2) >> 5) & 7);
+        for (fe, blk) in array_chunks_mut::<_, 8>(&mut w.coefficients).zip(array_chunks::<_, 3>(v))
+        {
+            let b = blk.map(u32::from);
+            fe[0] = fe_eta - &FieldElement::new(b[0] & 7);
+            fe[1] = fe_eta - &FieldElement::new((b[0] >> 3) & 7);
+            fe[2] = fe_eta - &FieldElement::new((b[0] >> 6) | ((b[1] << 2) & 4));
+            fe[3] = fe_eta - &FieldElement::new((b[1] >> 1) & 7);
+            fe[4] = fe_eta - &FieldElement::new((b[1] >> 4) & 7);
+            fe[5] = fe_eta - &FieldElement::new((b[1] >> 7) | ((b[2] << 1) & 6));
+            fe[6] = fe_eta - &FieldElement::new((b[2] >> 2) & 7);
+            fe[7] = fe_eta - &FieldElement::new((b[2] >> 5) & 7);
         }
     }
 
@@ -509,13 +547,8 @@ impl MlDsaParameters for MlDsa44 {
         );
 
         // three bytes will fit 4 coefficients given 6 bits per
-        for (i, o) in out.chunks_exact_mut(3).enumerate() {
-            let (a, b, c, d) = (
-                w1[4 * i].0 as u8,
-                w1[4 * i + 1].0 as u8,
-                w1[4 * i + 2].0 as u8,
-                w1[4 * i + 3].0 as u8,
-            );
+        for (o, coeffs) in array_chunks_mut::<_, 3>(out).zip(array_chunks(&w1.coefficients)) {
+            let [a, b, c, d] = coeffs.map(|coeff| coeff.0 as u8);
 
             o[0] = a | (b << 6);
             o[1] = (b >> 2) | (c << 4);
@@ -527,11 +560,8 @@ impl MlDsaParameters for MlDsa44 {
         debug_assert_eq!(out.len(), Self::Z_BITPACK_SIZE);
 
         // nine bytes with 4 cofficients given 18 bits per
-        for (i, o) in out.chunks_exact_mut(9).enumerate() {
-            let a = z[4 * i].bitpack_gamma1_offset::<Self>();
-            let b = z[4 * i + 1].bitpack_gamma1_offset::<Self>();
-            let c = z[4 * i + 2].bitpack_gamma1_offset::<Self>();
-            let d = z[4 * i + 3].bitpack_gamma1_offset::<Self>();
+        for (o, coeffs) in array_chunks_mut::<_, 9>(out).zip(array_chunks(&z.coefficients)) {
+            let [a, b, c, d] = coeffs.map(|coeff| coeff.bitpack_gamma1_offset::<Self>());
 
             o[0] = a as u8;
             o[1] = (a >> 8) as u8;
@@ -580,10 +610,10 @@ impl MlDsaParameters for MlDsa65 {
         debug_assert_eq!(v.len(), 640);
         let fe_gamma1 = FieldElement::new(Self::GAMMA_1);
 
-        for (a, blk) in w.coefficients.chunks_exact_mut(2).zip(v.chunks_exact(5)) {
-            let b = |k: usize| blk[k] as u32;
-            let t0 = b(0) | (b(1) << 8) | (b(2) << 16);
-            let t1 = (b(2) >> 4) | (b(3) << 4) | (b(4) << 12);
+        for (a, blk) in array_chunks_mut::<_, 2>(&mut w.coefficients).zip(array_chunks::<_, 5>(v)) {
+            let b = blk.map(u32::from);
+            let t0 = b[0] | (b[1] << 8) | (b[2] << 16);
+            let t1 = (b[2] >> 4) | (b[3] << 4) | (b[4] << 12);
             a[0] = fe_gamma1 - &FieldElement::new(t0 & 0xFFFFF);
             a[1] = fe_gamma1 - &FieldElement::new(t1 & 0xFFFFF);
         }
@@ -593,9 +623,9 @@ impl MlDsaParameters for MlDsa65 {
         debug_assert_eq!(out.len(), Self::ETA_BITPACK_SIZE);
         let fe_eta = FieldElement::new(Self::ETA as u32);
 
-        for (i, outelem) in out.iter_mut().enumerate().take(256 / 2) {
-            let t0 = fe_eta - &w.coefficients[2 * i];
-            let t1 = fe_eta - &w.coefficients[2 * i + 1];
+        for (outelem, [c0, c1]) in out.iter_mut().zip(array_chunks(&w.coefficients)) {
+            let t0 = fe_eta - c0;
+            let t1 = fe_eta - c1;
             *outelem = (t0.0 | (t1.0 << 4)) as u8;
         }
     }
@@ -604,7 +634,7 @@ impl MlDsaParameters for MlDsa65 {
         debug_assert_eq!(v.len(), Self::ETA_BITPACK_SIZE);
         let fe_eta = FieldElement::new(Self::ETA as u32);
 
-        for (fe, &byte) in w.coefficients.chunks_exact_mut(2).zip(v.iter()) {
+        for (fe, &byte) in array_chunks_mut::<_, 2>(&mut w.coefficients).zip(v.iter()) {
             fe[0] = fe_eta - &FieldElement::new((byte & 0x0F) as u32);
             fe[1] = fe_eta - &FieldElement::new((byte >> 4) as u32);
         }
@@ -618,8 +648,8 @@ impl MlDsaParameters for MlDsa65 {
                 .all(|coeff| coeff.0 <= Self::W1_MAX_VALUE)
         );
 
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = w1[2 * i].0 as u8 | (w1[2 * i + 1].0 as u8) << 4;
+        for (o, [c0, c1]) in out.iter_mut().zip(array_chunks(&w1.coefficients)) {
+            *o = c0.0 as u8 | (c1.0 as u8) << 4;
         }
     }
 
@@ -627,9 +657,8 @@ impl MlDsaParameters for MlDsa65 {
         debug_assert_eq!(out.len(), Self::Z_BITPACK_SIZE);
 
         // 5 bytes with 2 cofficients given 20 bits per
-        for (i, o) in out.chunks_exact_mut(5).enumerate() {
-            let a = z[2 * i].bitpack_gamma1_offset::<Self>();
-            let b = z[2 * i + 1].bitpack_gamma1_offset::<Self>();
+        for (o, coeffs) in array_chunks_mut::<_, 5>(out).zip(array_chunks(&z.coefficients)) {
+            let [a, b] = coeffs.map(|coeff| coeff.bitpack_gamma1_offset::<Self>());
 
             o[0] = a as u8;
             o[1] = (a >> 8) as u8;
@@ -766,13 +795,16 @@ impl<
         let mut expanded_seed = zeroize_wrap!([0u8; 128]);
         h.squeeze(expanded_seed.as_mut())?;
 
-        // SAFETY: Const-sized on 128.
-        let rho: [u8; 32] = expanded_seed[..32].try_into().unwrap();
+        let (rho, rest) = expanded_seed
+            .split_first_chunk::<32>()
+            .ok_or(UnknownCryptoError)?;
+        let (rhoprime, k) = rest.split_first_chunk::<64>().ok_or(UnknownCryptoError)?;
+        let rho = *rho;
 
         #[cfg(feature = "zeroize")]
-        let (mut s1, mut s2) = expand_s::<K, L, P>(&expanded_seed[32..32 + 64])?;
+        let (mut s1, mut s2) = expand_s::<K, L, P>(rhoprime)?;
         #[cfg(not(feature = "zeroize"))]
-        let (s1, s2) = expand_s::<K, L, P>(&expanded_seed[32..32 + 64])?;
+        let (s1, s2) = expand_s::<K, L, P>(rhoprime)?;
 
         let s1_hat = s1.ntt();
 
@@ -803,29 +835,21 @@ impl<
         #[cfg(not(feature = "zeroize"))]
         let (t1, t0) = t.power2round::<P>();
 
-        let pk = P::pk_encode::<PK_ENCODED_SIZE>(&rho, &t1.elems);
+        let pk = P::pk_encode::<PK_ENCODED_SIZE>(&rho, &t1.elems)?;
 
         let mut tr = [0u8; 64];
         h.reset();
         h.absorb(&pk)?;
         h.squeeze(tr.as_mut())?;
 
-        let sk = P::sk_encode::<SK_ENCODED_SIZE, K, L>(
-            &rho,
-            &expanded_seed[32 + 64..32 + 64 + 32],
-            &tr,
-            &s1.elems,
-            &s2.elems,
-            &t0.elems,
-        );
+        let sk =
+            P::sk_encode::<SK_ENCODED_SIZE, K, L>(&rho, k, &tr, &s1.elems, &s2.elems, &t0.elems)?;
 
         let ret = Self {
             sk: InternalSigningKey {
                 rho,
                 sk,
-                k: expanded_seed[32 + 64..32 + 64 + 32]
-                    .try_into()
-                    .expect("const-sized on 128"),
+                k: k.try_into().map_err(|_| UnknownCryptoError)?,
                 tr_hash: tr,
                 s1_hat,
                 s2_hat: s2.ntt(),
@@ -971,9 +995,7 @@ impl<
 
         let ret = Self {
             rho,
-            sk: value
-                .try_into()
-                .expect("length check is part of P::sk_decode()"),
+            sk: value.try_into().map_err(|_| UnknownCryptoError)?, // length check is part of P::sk_decode()
             k,
             tr_hash: tr,
             // Precompute and store NTT of s1,s2,t0 and matrix A hat.
@@ -1097,11 +1119,11 @@ impl<
 
             let r0 = zeroize_wrap!(w_sub_cs2.low_bits::<P>());
             if bool::from(
-                z.is_outside_bound(P::GAMMA_1 - P::BETA)
-                    | r0.is_outside_bound(P::GAMMA_2 - P::BETA),
+                z.is_outside_bound(const { P::GAMMA_1 - P::BETA })
+                    | r0.is_outside_bound(const { P::GAMMA_2 - P::BETA }),
             ) {
                 // Rejected
-                counter += L as u32;
+                counter = counter.checked_add(L as u32).ok_or(UnknownCryptoError)?;
                 continue;
             }
 
@@ -1117,7 +1139,7 @@ impl<
 
             if bool::from(c_mul_t0.is_outside_bound(P::GAMMA_2) | hint.weight().ct_gt(&P::OMEGA)) {
                 // Rejected
-                counter += L as u32;
+                counter = counter.checked_add(L as u32).ok_or(UnknownCryptoError)?;
                 continue;
             }
 
@@ -1125,7 +1147,7 @@ impl<
         }
 
         let mut sigma = [0u8; SIG_ENCODED_SIZE];
-        P::sig_encode::<K, L, COMMITHASH_LEN>(&c_tilde, &z, &hint, &mut sigma);
+        P::sig_encode::<K, L, COMMITHASH_LEN>(&c_tilde, &z, &hint, &mut sigma)?;
 
         Ok(InternalSignature {
             sig: sigma,
@@ -1306,9 +1328,7 @@ impl<
 
         Ok(Self {
             rho,
-            pk: value
-                .try_into()
-                .expect("length check is part of P::pk_decode()"),
+            pk: value.try_into().map_err(|_| UnknownCryptoError)?, // length check is part of P::pk_decode()
             t1,
             #[cfg(any(feature = "alloc", feature = "safe_api"))]
             mat_a_hat: MatrixNTT::<K, L>::expand_a::<P>(&rho)?,
@@ -1406,7 +1426,7 @@ impl<
         #[cfg(not(feature = "zeroize"))]
         let (t1, _t0) = t.power2round::<P>();
 
-        let pk = P::pk_encode::<PK_ENCODED_SIZE>(&rho, &t1.elems);
+        let pk = P::pk_encode::<PK_ENCODED_SIZE>(&rho, &t1.elems)?;
 
         #[cfg(feature = "zeroize")]
         {
@@ -1490,7 +1510,7 @@ impl<
         // because is_outside_bound() return Choice and it is the careful
         // approach.
         if bool::from(
-            !sigma.z.is_outside_bound(P::GAMMA_1 - P::BETA)
+            !sigma.z.is_outside_bound(const { P::GAMMA_1 - P::BETA })
                 & sigma.c.as_slice().ct_eq(&c_tilde_prime),
         ) {
             Ok(())
@@ -1618,7 +1638,7 @@ impl<
         let (c, z, h) = P::sig_decode::<K, L, COMMITHASH_LEN>(value)?;
 
         Ok(Self {
-            sig: value.try_into().expect("sig_decode() checked"),
+            sig: value.try_into().map_err(|_| UnknownCryptoError)?, // sig_decode() checked
             c,
             z,
             h,

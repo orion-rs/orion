@@ -34,6 +34,7 @@ use crate::{
     },
 };
 use core::fmt::Debug;
+use core::str::FromStr;
 use ct_codecs::{Base64NoPadding, Encoder};
 use subtle::ConstantTimeEq;
 
@@ -102,10 +103,10 @@ impl Argon2Phc {
     }
 }
 
-impl TryFrom<&str> for Argon2Phc {
-    type Error = UnknownCryptoError;
+impl FromStr for Argon2Phc {
+    type Err = UnknownCryptoError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         use ct_codecs::{Base64NoPadding, Decoder};
 
         if value.contains(' ') {
@@ -160,11 +161,12 @@ impl TryFrom<&str> for Argon2Phc {
         };
 
         CostParams::validate_cost_parameters(iterations, memory, lanes)?;
-        let salt = Base64NoPadding::decode_to_vec(parts.next().unwrap(), None)?;
+        let salt = Base64NoPadding::decode_to_vec(parts.next().ok_or(UnknownCryptoError)?, None)?;
         if salt.len() < MIN_SALT_LEN as usize || salt.len() > MAX_SALT_LEN as usize {
             return Err(UnknownCryptoError);
         }
-        let password_hash_raw = Base64NoPadding::decode_to_vec(parts.next().unwrap(), None)?;
+        let password_hash_raw =
+            Base64NoPadding::decode_to_vec(parts.next().ok_or(UnknownCryptoError)?, None)?;
         // NOTE(brycx): Not a standards check, one we have had.
         if password_hash_raw.len() < 4 {
             return Err(UnknownCryptoError);
@@ -192,7 +194,7 @@ impl UnprotectedAsRef<str> for Argon2Phc {
 impl TryFromBytes for Argon2Phc {
     fn try_from_bytes(bytes: &[u8]) -> Result<Self, UnknownCryptoError> {
         if let Ok(bytesstr) = str::from_utf8(bytes) {
-            Self::try_from(bytesstr)
+            Self::from_str(bytesstr)
         } else {
             Err(UnknownCryptoError)
         }
@@ -242,9 +244,9 @@ mod test {
     #[test]
     fn test_valid_encoded_password() {
         let valid = "$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
-        assert!(Argon2Phc::try_from(valid).is_ok());
+        assert!(Argon2Phc::from_str(valid).is_ok());
         let valid = "$argon2id$v=19$m=65536,t=3,p=2$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
-        assert!(Argon2Phc::try_from(valid).is_ok());
+        assert!(Argon2Phc::from_str(valid).is_ok());
     }
 
     #[test]
@@ -255,11 +257,11 @@ mod test {
         let fourth_missing = "$argon2i$v=19$m=65536,t=3,p=1cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let fifth_missing = "$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(first_missing).is_err());
-        assert!(Argon2Phc::try_from(second_missing).is_err());
-        assert!(Argon2Phc::try_from(third_missing).is_err());
-        assert!(Argon2Phc::try_from(fourth_missing).is_err());
-        assert!(Argon2Phc::try_from(fifth_missing).is_err());
+        assert!(Argon2Phc::from_str(first_missing).is_err());
+        assert!(Argon2Phc::from_str(second_missing).is_err());
+        assert!(Argon2Phc::from_str(third_missing).is_err());
+        assert!(Argon2Phc::from_str(fourth_missing).is_err());
+        assert!(Argon2Phc::from_str(fifth_missing).is_err());
     }
 
     #[test]
@@ -267,8 +269,8 @@ mod test {
         let first_missing = "$argon2i$v=19$m=65536t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let second_missing = "$argon2i$v=19$m=65536,t=3p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(first_missing).is_err());
-        assert!(Argon2Phc::try_from(second_missing).is_err());
+        assert!(Argon2Phc::from_str(first_missing).is_err());
+        assert!(Argon2Phc::from_str(second_missing).is_err());
     }
 
     #[test]
@@ -278,10 +280,10 @@ mod test {
         let third_missing = "$argon2i$v=19$m=65536,t3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let fourth_missing = "$argon2i$v=19$m=65536,t=3,p1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(first_missing).is_err());
-        assert!(Argon2Phc::try_from(second_missing).is_err());
-        assert!(Argon2Phc::try_from(third_missing).is_err());
-        assert!(Argon2Phc::try_from(fourth_missing).is_err());
+        assert!(Argon2Phc::from_str(first_missing).is_err());
+        assert!(Argon2Phc::from_str(second_missing).is_err());
+        assert!(Argon2Phc::from_str(third_missing).is_err());
+        assert!(Argon2Phc::from_str(fourth_missing).is_err());
     }
 
     #[test]
@@ -290,9 +292,9 @@ mod test {
         let second = " $argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let third = "$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA ";
 
-        assert!(Argon2Phc::try_from(first).is_err());
-        assert!(Argon2Phc::try_from(second).is_err());
-        assert!(Argon2Phc::try_from(third).is_err());
+        assert!(Argon2Phc::from_str(first).is_err());
+        assert!(Argon2Phc::from_str(second).is_err());
+        assert!(Argon2Phc::from_str(third).is_err());
     }
 
     #[test]
@@ -301,9 +303,9 @@ mod test {
         let zero = "$argon2i$v=19$m=65536,t=3,p=0$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let two = "$argon2i$v=19$m=65536,t=3,p=2$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(one).is_ok());
-        assert!(Argon2Phc::try_from(zero).is_err());
-        assert!(Argon2Phc::try_from(two).is_ok());
+        assert!(Argon2Phc::from_str(one).is_ok());
+        assert!(Argon2Phc::from_str(zero).is_err());
+        assert!(Argon2Phc::from_str(two).is_ok());
     }
 
     #[test]
@@ -316,9 +318,9 @@ mod test {
             u64::MAX
         );
 
-        assert!(Argon2Phc::try_from(exact_min).is_ok());
-        assert!(Argon2Phc::try_from(less).is_err());
-        assert!(Argon2Phc::try_from(u32_overflow.as_str()).is_err());
+        assert!(Argon2Phc::from_str(exact_min).is_ok());
+        assert!(Argon2Phc::from_str(less).is_err());
+        assert!(Argon2Phc::from_str(u32_overflow.as_str()).is_err());
     }
 
     #[test]
@@ -331,9 +333,9 @@ mod test {
             u64::MAX
         );
 
-        assert!(Argon2Phc::try_from(exact_min).is_ok());
-        assert!(Argon2Phc::try_from(less).is_err());
-        assert!(Argon2Phc::try_from(u32_overflow.as_str()).is_err());
+        assert!(Argon2Phc::from_str(exact_min).is_ok());
+        assert!(Argon2Phc::from_str(less).is_err());
+        assert!(Argon2Phc::from_str(u32_overflow.as_str()).is_err());
     }
 
     #[test]
@@ -343,10 +345,10 @@ mod test {
         let argon2d = "$argon2d$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let nothing = "$$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(argon2d).is_err());
-        assert!(Argon2Phc::try_from(argon2i).is_ok());
-        assert!(Argon2Phc::try_from(argon2id).is_ok());
-        assert!(Argon2Phc::try_from(nothing).is_err());
+        assert!(Argon2Phc::from_str(argon2d).is_err());
+        assert!(Argon2Phc::from_str(argon2i).is_ok());
+        assert!(Argon2Phc::from_str(argon2id).is_ok());
+        assert!(Argon2Phc::from_str(nothing).is_err());
     }
 
     #[test]
@@ -355,9 +357,9 @@ mod test {
         let v0 = "$argon2i$v=0$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let nothing = "$argon2i$v=$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(v13).is_err());
-        assert!(Argon2Phc::try_from(v0).is_err());
-        assert!(Argon2Phc::try_from(nothing).is_err());
+        assert!(Argon2Phc::from_str(v13).is_err());
+        assert!(Argon2Phc::from_str(v0).is_err());
+        assert!(Argon2Phc::from_str(nothing).is_err());
     }
 
     #[test]
@@ -369,12 +371,12 @@ mod test {
         let salt_first = "$cHBwcHBwcHBwcHBwcHBwcA$argon2i$v=19$m=65536,t=3,p=1$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let pass_first = "$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA";
 
-        assert!(Argon2Phc::try_from(version_first).is_err());
-        assert!(Argon2Phc::try_from(t_before_m).is_err());
-        assert!(Argon2Phc::try_from(p_before_t).is_err());
-        assert!(Argon2Phc::try_from(p_before_m).is_err());
-        assert!(Argon2Phc::try_from(salt_first).is_err());
-        assert!(Argon2Phc::try_from(pass_first).is_err());
+        assert!(Argon2Phc::from_str(version_first).is_err());
+        assert!(Argon2Phc::from_str(t_before_m).is_err());
+        assert!(Argon2Phc::from_str(p_before_t).is_err());
+        assert!(Argon2Phc::from_str(p_before_m).is_err());
+        assert!(Argon2Phc::from_str(salt_first).is_err());
+        assert!(Argon2Phc::from_str(pass_first).is_err());
     }
 
     #[test]
@@ -383,9 +385,9 @@ mod test {
         let nothing = "$argon2i$v=19$m=65536,t=3,p=1$$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let above = "$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcAA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(exact).is_ok());
-        assert!(Argon2Phc::try_from(nothing).is_err());
-        assert!(Argon2Phc::try_from(above).is_ok());
+        assert!(Argon2Phc::from_str(exact).is_ok());
+        assert!(Argon2Phc::from_str(nothing).is_err());
+        assert!(Argon2Phc::from_str(above).is_ok());
     }
 
     #[test]
@@ -393,15 +395,15 @@ mod test {
         let exact = "$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let nothing = "$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$";
 
-        assert!(Argon2Phc::try_from(exact).is_ok());
-        assert!(Argon2Phc::try_from(nothing).is_err());
+        assert!(Argon2Phc::from_str(exact).is_ok());
+        assert!(Argon2Phc::from_str(nothing).is_err());
     }
 
     #[test]
     fn test_bad_encoding_bad_parsing_integers() {
         let j_instead_of_mem = "$argon2i$v=19$m=j,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(j_instead_of_mem).is_err());
+        assert!(Argon2Phc::from_str(j_instead_of_mem).is_err());
     }
 
     #[test]
@@ -409,7 +411,7 @@ mod test {
         // Nothing should precede "$argon2i"
         let non_empty_first = "apples$argon2i$v=19$m=4096,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(non_empty_first).is_err());
+        assert!(Argon2Phc::from_str(non_empty_first).is_err());
     }
 
     #[test]
@@ -417,14 +419,14 @@ mod test {
         let p_is_j = "$argon2i$v=19$m=4096,t=3,j=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let p_gone = "$argon2i$v=19$m=4096,t=3,=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(p_is_j).is_err());
-        assert!(Argon2Phc::try_from(p_gone).is_err());
+        assert!(Argon2Phc::from_str(p_is_j).is_err());
+        assert!(Argon2Phc::from_str(p_gone).is_err());
     }
 
     #[test]
     fn test_invalid_variant() {
         let argon3i = "$argon3i$v=19$m=4096,t=3,=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
-        assert!(Argon2Phc::try_from(argon3i).is_err());
+        assert!(Argon2Phc::from_str(argon3i).is_err());
     }
 
     #[test]
@@ -439,11 +441,11 @@ mod test {
         let invalid2 = "$argon2i$v=19$m=65536,t=03,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
         let invalid3 = "$argon2i$v=19$m=65536,t=3,p=01$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA";
 
-        assert!(Argon2Phc::try_from(valid).is_ok());
-        assert!(Argon2Phc::try_from(invalid0).is_err());
-        assert!(Argon2Phc::try_from(invalid1).is_err());
-        assert!(Argon2Phc::try_from(invalid2).is_err());
-        assert!(Argon2Phc::try_from(invalid3).is_err());
+        assert!(Argon2Phc::from_str(valid).is_ok());
+        assert!(Argon2Phc::from_str(invalid0).is_err());
+        assert!(Argon2Phc::from_str(invalid1).is_err());
+        assert!(Argon2Phc::from_str(invalid2).is_err());
+        assert!(Argon2Phc::from_str(invalid3).is_err());
     }
 
     #[test]
@@ -466,7 +468,7 @@ mod test {
     #[cfg(feature = "safe_api")]
     // format! is only available with std
     fn test_state_omitted_debug() {
-        let phc = Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
+        let phc = Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
 
         let test_debug_contents = format!("{:?}", phc);
         assert!(test_debug_contents.contains(&format!("{:?}", phc.variant)));
@@ -481,9 +483,9 @@ mod test {
 
     #[test]
     fn test_partial_eq() {
-        let phc0 = Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
-        let phc1 = Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
-        let phc2 = Argon2Phc::try_from("$argon2i$v=19$m=65536,t=1,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
+        let phc0 = Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
+        let phc1 = Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
+        let phc2 = Argon2Phc::from_str("$argon2i$v=19$m=65536,t=1,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").unwrap();
 
         assert_eq!(phc0, phc1);
         assert_ne!(phc1, phc2);
@@ -491,41 +493,41 @@ mod test {
 
     #[test]
     fn test_sign_parsing() {
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=+65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=+3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=+1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=+65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=+3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=+1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
 
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=065536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=0065536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=00065536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=065536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=0065536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=00065536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
 
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=03,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=003,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=0003,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=03,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=003,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=0003,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
 
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=01$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=001$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=0001$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=01$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=001$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=0001$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
     }
 
     #[test]
     fn test_swapped_comma_equals_parsing() {
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m,65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536=t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t,3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3=p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m,65536=t,3=p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m,65536,t,3,p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536=t=3=p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m,65536,t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536=t=3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t,3,p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3=p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m,65536=t,3=p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m,65536,t,3,p,1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536=t=3=p=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
     }
 
     #[test]
     fn test_extra_parameters_rejected() {
         // Only m, t and p are defined; a fourth parameter (or a trailing
         // comma producing an empty one) must not be silently ignored.
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1,x=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1,$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
-        assert!(Argon2Phc::try_from("$argon2i$v=19$m=65536,t=3,p=1,p=2$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=1,x=1$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=1,$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
+        assert!(Argon2Phc::from_str("$argon2i$v=19$m=65536,t=3,p=1,p=2$cHBwcHBwcHBwcHBwcHBwcA$MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA").is_err());
     }
 }

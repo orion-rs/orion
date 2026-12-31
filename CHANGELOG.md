@@ -1,3 +1,18 @@
+### 0.18.3
+
+**Date:** TBD.
+
+**Changelog:**
+- Bump MSRV to `1.88.0`
+- Apply strict clippy lints (CI denies on warnings, so effectively they have all been treated as `error`):
+	- `unwrap_used = "warn"`
+	- `expect_used = "warn"`
+	- `panic = "warn"`
+	- `indexing_slicing = "warn"`
+	- `arithmetic_side_effects = "warn"`
+- Provide `FromStr` impls for `PasswordHash` in both scrypt and Argon2.
+
+
 ### 0.18.2
 
 **Date:** December 19, 2026.

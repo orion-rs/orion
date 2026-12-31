@@ -31,9 +31,6 @@
 //! - [`finalize()`] is called twice without a [`reset()`] in between.
 //! - [`update()`] is called after [`finalize()`] without a [`reset()`] in
 //!   between.
-//!
-//! # Panics:
-//! A panic will occur if:
 //! - More than 2*(2^64-1) bytes of data are hashed.
 //!
 //! # Security:
@@ -123,7 +120,7 @@ impl Blake2b {
         let mut tmp = [0u8; BLAKE2B_MAX_OUTSIZE];
         self._state._finalize(&mut tmp)?;
 
-        Digest::try_from(&tmp[..self._state.size])
+        Digest::try_from(tmp.get(..self._state.size).ok_or(UnknownCryptoError)?)
     }
 }
 
