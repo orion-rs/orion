@@ -46,7 +46,7 @@
 //!
 //! # Security:
 //! - It is critical that both the seed and explicit randomness `eseed`, used for key generation and encapsulation
-//!   are generated using a strong CSPRNG.
+//!   are generated using a strong CSPRNG. Explicit randomness `eseed` should not be re-used.
 //! - Users should always prefer encapsulation without specifying explicit randomness, if possible.
 //!   [`EncapsulationKey::encap_deterministic()`] exists mainly for `no_std` usage.
 //!
