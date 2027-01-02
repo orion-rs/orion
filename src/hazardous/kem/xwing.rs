@@ -1,6 +1,6 @@
 // MIT License
 
-// Copyright (c) 2025-2026 The orion Developers
+// Copyright (c) 2025-2027 The orion Developers
 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -37,7 +37,7 @@
 //! - [`getrandom::fill()`] fails during [`EncapsulationKey::encap()`].
 //! - [`getrandom::fill()`] fails during [`DecapsulationKey::generate()`]/[`KeyPair::generate()`]/[`Eseed::generate()`].
 //! - [`EncapsulationKey`] fail FIPS-203 key-checks during `TryFrom<[u8]>`.
-//! - If X25519 produces low-order points during `encap()`/`decap()` calls.
+//! - If X25519 produces low-order points during `encap()`/`encap_deterministic()`/`decap()` calls.
 //!
 //! # Security:
 //! - It is critical that both the seed and explicit randomness `eseed`, used for key generation and encapsulation

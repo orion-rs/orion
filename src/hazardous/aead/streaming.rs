@@ -1,6 +1,6 @@
 // MIT License
 
-// Copyright (c) 2019-2026 The orion Developers
+// Copyright (c) 2019-2027 The orion Developers
 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -59,6 +59,8 @@
 //! - The lengths of the messages are not hidden, only their contents.
 //! - It is recommended to use [`StreamTag::Finish`] as the tag for the last message. This allows the
 //!   decrypting side to detect if messages at the end of the stream are lost.
+//! - It is critical for security that a given key is used with only one construction (avoid
+//!   re-using a key between ChaCha20, XChaCha20 and AEADs built upon these).
 //!
 //! # Example:
 //! ```rust
