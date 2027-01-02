@@ -58,7 +58,8 @@
 //! - The hashed password does not match the expected when verifying.
 //! - `salt` is empty when using [`Scrypt::derive_key_encoded`] or parsing a [`PasswordHash`].
 //! - `expected` is empty.
-//! - `hash_len` is less than `10` when using [`Scrypt::derive_key_encoded`].
+//! - `hash_len` is greater than `(2^32 - 1) * 32` or less than `10` when using [`Scrypt::derive_key_encoded`].
+//! - The P-H-C encoding of `salt` and the hash is longer than [`isize::MAX`] bytes when using [`Scrypt::derive_key_encoded`].
 //!
 //! # Security
 //! - `PasswordHash::TryFrom<&str>` and later verification sets no additional bounds on cost parameters.
@@ -119,7 +120,7 @@ use crate::errors::UnknownCryptoError;
 use crate::generics::TypeSpec;
 use crate::hazardous::kdf::pbkdf2;
 #[cfg(feature = "safe_api")]
-use crate::hazardous::kdf::scrypt::phc::ScryptPhc;
+use crate::hazardous::kdf::{phc_string_capacity, scrypt::phc::ScryptPhc};
 use crate::util::{self, array_chunks, array_chunks_mut};
 
 #[cfg(all(feature = "serde", feature = "safe_api"))]
@@ -545,9 +546,12 @@ impl Scrypt {
         if salt.is_empty() {
             return Err(UnknownCryptoError);
         }
-        if hash_len < PHC_MIN_HASHLEN {
+        if hash_len < PHC_MIN_HASHLEN || hash_len as u64 > u64::from(u32::MAX) * 32 {
             return Err(UnknownCryptoError);
         }
+
+        // Make sure we can allocate the P-H-C encoded hash vec![]
+        let _ = phc_string_capacity(salt.len(), hash_len)?;
 
         let mut pwhash = ScryptPhc {
             variant: ScryptPhc::VALID_VARIANT.into(),
@@ -647,6 +651,22 @@ impl Scrypt {
 mod tests {
     use super::*;
     use core::str::FromStr;
+
+    #[test]
+    fn test_hashlen_max() {
+        let cost = CostParams::new(4, 8, 1).unwrap();
+
+        for hash_len in [
+            #[cfg(target_pointer_width = "64")]
+            0x1F_FFFF_FFE1,
+            isize::MAX as usize / 4 * 3,
+            isize::MAX as usize,
+            isize::MAX as usize + 1,
+            usize::MAX,
+        ] {
+            assert!(Scrypt::derive_key_encoded(b"password", b"salt", &cost, hash_len).is_err());
+        }
+    }
 
     #[cfg(all(feature = "serde", feature = "safe_api"))]
     mod test_serde_impls {

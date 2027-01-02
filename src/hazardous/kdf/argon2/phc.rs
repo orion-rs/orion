@@ -30,12 +30,11 @@ use crate::{
         argon2::{
             ARGON2_VERSION_19, CostParams, I, ID, MAX_SALT_LEN, MIN_SALT_LEN, sealed::Variant,
         },
-        parse_decimal_value,
+        encode_phc_string, parse_decimal_value,
     },
 };
 use core::fmt::Debug;
 use core::str::FromStr;
-use ct_codecs::{Base64NoPadding, Encoder};
 use subtle::ConstantTimeEq;
 
 #[cfg(feature = "safe_api")]
@@ -88,16 +87,11 @@ impl Argon2Phc {
     const VALID_VARIANTS: [&'static str; 2] = [I::PHC_ID, ID::PHC_ID];
 
     pub(crate) fn encode_to_phc(&mut self) -> Result<(), UnknownCryptoError> {
-        self.phc_string = format!(
-            "${}$v={}$m={},t={},p={}${}${}",
-            self.variant,
-            self.version,
-            self.memory,
-            self.iterations,
-            self.parallelism,
-            Base64NoPadding::encode_to_string(&self.salt)?,
-            Base64NoPadding::encode_to_string(&self.hash)?,
+        let params = format!(
+            "${}$v={}$m={},t={},p={}",
+            self.variant, self.version, self.memory, self.iterations, self.parallelism,
         );
+        self.phc_string = encode_phc_string(&params, &self.salt, &self.hash)?;
 
         Ok(())
     }

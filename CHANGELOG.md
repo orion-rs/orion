@@ -14,6 +14,7 @@
 - Stricter documented nonce restrictions in `hazardous` streaming AEAD (ANT-2026-CFPDEQHD).
 - Mention re-use in ML-KEM/X-Wing explicit randomness documentation (ANT-2026-TD6PEPCJ).
 - Improve internal BLAKE3 state `PartialEq` impl (ANT-2026-UWP44V4T).
+- Restrict P-H-C `PasswordHash` allocations to match `isize` max for `Vec` and `String` (ANT-2026-TSNQXFPG).
 
 ### 0.18.3
 

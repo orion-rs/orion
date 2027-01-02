@@ -46,7 +46,7 @@
 //!
 //! # Errors:
 //! An error will be returned if:
-//! - `length` is less than 4.
+//! - `length` is less than 4 or greater than [`isize::MAX`].
 //! - `memory` is less than `8 * parallelism`.
 //! - The length of the `password` is greater than [`isize::MAX`].
 //! - The length of the `salt` is greater than [`isize::MAX`] or less than `8`.
@@ -82,6 +82,7 @@
 #![cfg_attr(docsrs, doc(cfg(feature = "safe_api")))]
 
 pub use super::hltypes::{Password, Salt, SecretKey};
+use crate::generics::{ByteVecData, sealed::Data};
 pub use crate::hazardous::kdf::argon2::CostParams;
 pub use crate::pwhash::OWASP_ARGON2ID_1ST;
 pub use crate::pwhash::OWASP_ARGON2ID_2ND;
@@ -99,7 +100,7 @@ pub fn derive_key(
         return Err(UnknownCryptoError);
     }
 
-    let mut dk = SecretKey::try_from(&vec![0u8; length as usize])?;
+    let mut dk = SecretKey::from_data(ByteVecData::new(length as usize)?);
     argon2::Argon2::<argon2::ID, argon2::Sequential>::derive_key(
         password.unprotected_as_ref(),
         salt.as_ref(),
@@ -214,6 +215,8 @@ mod public {
             assert!(derive_key(&password, &salt, &cost, 3).is_err());
             assert!(derive_key(&password, &salt, &cost, 4).is_ok());
             assert!(derive_key(&password, &salt, &cost, 5).is_ok());
+            #[cfg(target_pointer_width = "32")] // NOTE(brycx): needs this to have one that's actually larger than isize
+            assert!(derive_key(&password, &salt, &cost, u32::MAX).is_err());
         }
 
         #[test]
