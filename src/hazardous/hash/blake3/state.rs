@@ -20,8 +20,6 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-use subtle::ConstantTimeEq;
-
 use crate::{
     errors::UnknownCryptoError,
     hazardous::hash::blake3::{
@@ -32,6 +30,7 @@ use crate::{
     util::array_chunks,
 };
 use core::cmp::min;
+use subtle::{Choice, ConstantTimeEq};
 
 /// BLAKE3 internal state.
 #[derive(Clone)]
@@ -47,12 +46,19 @@ pub struct Blake3State {
 
 impl PartialEq<Blake3State> for Blake3State {
     fn eq(&self, other: &Blake3State) -> bool {
-        Into::<bool>::into(self.key.ct_eq(&other.key))
-            & (self.chunk == other.chunk)
-            & (self.chain_values == other.chain_values)
-            & (self.total_chunks == other.total_chunks)
-            & (self.is_finalized == other.is_finalized)
-            & (self.squeezer == other.squeezer)
+        let squeezer_eq = match (&self.squeezer, &other.squeezer) {
+            (Some(lhs), Some(rhs)) => lhs.ct_eq(rhs),
+            (None, None) => Choice::from(1u8),
+            _ => Choice::from(0u8),
+        };
+
+        (self.key.ct_eq(&other.key)
+            & self.chunk.ct_eq(&other.chunk)
+            & self.chain_values.ct_eq(&other.chain_values)
+            & self.total_chunks.ct_eq(&other.total_chunks)
+            & u8::from(self.is_finalized).ct_eq(&u8::from(other.is_finalized))
+            & squeezer_eq)
+            .into()
     }
 }
 
@@ -213,5 +219,36 @@ mod test {
         assert!(!test_debug_contents.contains(&format!("{:?}", state.total_chunks)));
         assert!(!test_debug_contents.contains(&format!("{:?}", state.is_finalized)));
         // Option<OutputReader> no Debug impl
+    }
+
+    #[test]
+    fn test_state_partial_eq() {
+        use super::*;
+
+        // Input ending in the first block, in a later block and in a later chunk.
+        for len in [1, 65, CHUNK_LEN + 1] {
+            let mut state0 = Blake3State::new_with_iv(0u32);
+            state0.absorb(&[0u8; CHUNK_LEN][..len - 1], 0u32).unwrap();
+            let mut state1 = state0.clone();
+            let mut state2 = state0.clone();
+
+            // The last, still buffered, byte is all that sets state2 apart.
+            state0.absorb(&[1u8], 0u32).unwrap();
+            state1.absorb(&[1u8], 0u32).unwrap();
+            state2.absorb(&[2u8], 0u32).unwrap();
+            assert_eq!(state0, state1);
+            assert_ne!(state0, state2);
+
+            state0.squeeze(&mut [0u8; 32], 0u32).unwrap();
+            assert_ne!(state0, state1);
+
+            state1.squeeze(&mut [0u8; 32], 0u32).unwrap();
+            state2.squeeze(&mut [0u8; 32], 0u32).unwrap();
+            assert_eq!(state0, state1);
+            assert_ne!(state0, state2);
+
+            state1.squeeze(&mut [0u8; 1], 0u32).unwrap();
+            assert_ne!(state0, state1);
+        }
     }
 }

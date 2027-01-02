@@ -24,7 +24,7 @@ use crate::errors::UnknownCryptoError;
 use crate::hazardous::hash::blake3::internal::{
     BLOCK_LEN, CFState, ChainingValue, CompressionFn, OutputReader, ROOT,
 };
-use subtle::ConstantTimeEq;
+use subtle::{Choice, ConstantTimeEq};
 
 // The maximum possible height of a BLAKE3 tree: the input is capped at 2^64B
 // with 2^10B nodes => 2^54B nodes
@@ -39,19 +39,19 @@ pub(crate) struct TreeStack {
 
 /// Implemented manually to avoid the undefined comparison
 /// of function pointers (which is useless in our case)
-impl PartialEq for TreeStack {
-    fn eq(&self, other: &Self) -> bool {
+impl ConstantTimeEq for TreeStack {
+    fn ct_eq(&self, other: &Self) -> Choice {
         if self.stack_len != other.stack_len {
-            return false;
+            return Choice::from(0u8);
         }
 
         // self.stack is derived from the secret key
         // when BLAKE3 runs in keyed mode.
         let len = self.stack_len as usize;
         match (self.stack.get(..len), other.stack.get(..len)) {
-            (Some(lhs), Some(rhs)) => lhs.as_flattened().ct_eq(rhs.as_flattened()).into(),
+            (Some(lhs), Some(rhs)) => lhs.as_flattened().ct_eq(rhs.as_flattened()),
             // `stack_len` never exceeds MAX_TREE_DEPTH
-            _ => false,
+            _ => Choice::from(0u8),
         }
     }
 }
@@ -235,15 +235,15 @@ mod tests {
     }
 
     #[test]
-    fn test_tree_stack_partial_eq() {
+    fn test_tree_stack_ct_eq() {
         let tree0 = TreeStack::new(mock_compress);
         let mut tree1 = TreeStack::new(mock_compress);
 
         // stack_len mistmach was the only non-covered by the other tests
         // according to coverage
-        assert_eq!(tree0, tree1);
+        assert!(bool::from(tree0.ct_eq(&tree1)));
         tree1.stack_len += 1;
-        assert_ne!(tree0, tree1);
+        assert!(!bool::from(tree0.ct_eq(&tree1)));
     }
 
     #[test]

@@ -47,7 +47,7 @@
 //!
 //! # Security:
 //! - It is critical that both the seed and explicit randomness `m`, used for key generation and encapsulation
-//! are generated using a strong CSPRNG.
+//! are generated using a strong CSPRNG. Explicit randomness `m` should not be re-used.
 //! - Users should always prefer encapsulation without specifying explicit randomness, if possible. [`EncapsulationKey::encap_deterministic()`]
 //! exists mainly for `no_std` usage.
 //! - Prefer using [`KeyPair`] to create and use ML-KEM keys, which is MAL-BIND-K-CT secure.

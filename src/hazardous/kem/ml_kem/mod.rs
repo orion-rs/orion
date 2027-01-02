@@ -109,7 +109,7 @@ impl GenerateSecret for MlKemExplicitRandom {
 /// This type exists for the purpose of deterministic operations.
 ///
 /// **SECURITY**: It is crucial for the security of ML-KEM that these be generated
-/// using a CSPRNG.
+/// using a CSPRNG and not re-used.
 pub type ExplicitRandom = Secret<MlKemExplicitRandom>;
 
 #[test]
