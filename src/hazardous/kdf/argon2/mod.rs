@@ -50,6 +50,8 @@
 //! - `memory` is less than `8 * parallelism`.
 //! - `parallelism` is less then [`MIN_PARALLELISM_P`] or greater than [`MAX_PARALLELISM_P`].
 //! - The hashed password does not match the expected when verifying.
+//! - `hash_len` is greater than [`u32::MAX`] or less than `4` when using [`Argon2::derive_key_encoded`].
+//! - The P-H-C encoding of `salt` and hash is longer than [`isize::MAX`] bytes when using [`Argon2::derive_key_encoded`].
 //!
 //! # Security:
 //! - `PasswordHash::TryFrom<&str>` and later verification sets no additional bounds on cost parameters.
@@ -111,6 +113,7 @@
 //! [`MIN_ITERATIONS_T`]: crate::hazardous::kdf::argon2::MIN_ITERATIONS_T
 //! [`MIN_PARALLELISM_P`]: crate::hazardous::kdf::argon2::MIN_PARALLELISM_P
 //! [`MAX_PARALLELISM_P`]: crate::hazardous::kdf::argon2::MAX_PARALLELISM_P
+//! [`Argon2::derive_key_encoded`]: crate::hazardous::kdf::argon2::Argon2::derive_key_encoded
 
 use core::marker::PhantomData;
 #[cfg(feature = "safe_api")]
@@ -119,7 +122,7 @@ use core::str::FromStr;
 use crate::errors::UnknownCryptoError;
 use crate::hazardous::hash::blake2::blake2b::{BLAKE2B_MAX_OUTSIZE, Blake2b};
 #[cfg(feature = "safe_api")]
-use crate::hazardous::kdf::argon2::phc::Argon2Phc;
+use crate::hazardous::kdf::{argon2::phc::Argon2Phc, phc_string_capacity};
 use crate::util::array_chunks_mut;
 use crate::util::endianness::{load_u64_into_le, store_u64_into_le};
 #[cfg(feature = "zeroize")]
@@ -805,6 +808,13 @@ impl<V: sealed::Variant> Argon2<V, Sequential> {
         ad: Option<&[u8]>,
         hash_len: usize,
     ) -> Result<PasswordHash, UnknownCryptoError> {
+        if hash_len > u32::MAX as usize {
+            return Err(UnknownCryptoError);
+        }
+
+        // Make sure we can allocate the P-H-C encoded hash vec![]
+        let _ = phc_string_capacity(salt.len(), hash_len)?;
+
         let mut pwhash = Argon2Phc {
             variant: V::PHC_ID.into(),
             version: ARGON2_VERSION_19,
@@ -1097,6 +1107,37 @@ mod test {
         assert_eq!(cost.iterations(), MAX_ITERATIONS_T);
         assert_eq!(cost.memory(), 8);
         assert_eq!(cost.parallelism(), 1);
+    }
+
+    #[cfg(feature = "safe_api")]
+    mod test_derive_key_encoded {
+        use super::*;
+
+        #[test]
+        fn test_hashlen_max() {
+            let cost = CostParams::new(1, 8, 1).unwrap();
+
+            for hash_len in [
+                #[cfg(target_pointer_width = "64")]
+                0x1_0000_0000,
+                isize::MAX as usize / 4 * 3,
+                isize::MAX as usize,
+                isize::MAX as usize + 1,
+                usize::MAX,
+            ] {
+                assert!(
+                    Argon2::<ID, Sequential>::derive_key_encoded(
+                        &[],
+                        &[0u8; 8],
+                        &cost,
+                        None,
+                        None,
+                        hash_len
+                    )
+                    .is_err()
+                );
+            }
+        }
     }
 }
 

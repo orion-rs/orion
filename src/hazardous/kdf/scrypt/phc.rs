@@ -27,13 +27,12 @@ use crate::{
         sealed::{Data, TryFromBytes},
     },
     hazardous::kdf::{
-        parse_decimal_value,
+        encode_phc_string, parse_decimal_value,
         scrypt::{CostParams, PHC_MIN_HASHLEN},
     },
 };
 use core::fmt::Debug;
 use core::str::FromStr;
-use ct_codecs::{Base64NoPadding, Encoder};
 use subtle::ConstantTimeEq;
 
 #[cfg(feature = "safe_api")]
@@ -86,15 +85,11 @@ impl ScryptPhc {
     pub(crate) const VALID_VARIANT: &'static str = "scrypt";
 
     pub(crate) fn encode_to_phc(&mut self) -> Result<(), UnknownCryptoError> {
-        self.phc_string = format!(
-            "${}$ln={},r={},p={}${}${}",
-            self.variant,
-            self.logn,
-            self.blocksize,
-            self.parallelism,
-            Base64NoPadding::encode_to_string(&self.salt)?,
-            Base64NoPadding::encode_to_string(&self.hash)?,
+        let params = format!(
+            "${}$ln={},r={},p={}",
+            self.variant, self.logn, self.blocksize, self.parallelism,
         );
+        self.phc_string = encode_phc_string(&params, &self.salt, &self.hash)?;
 
         Ok(())
     }
