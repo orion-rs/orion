@@ -1,3 +1,10 @@
+### 0.18.4
+
+**Date:** TBD.
+
+**Changelog:**
+- Improve performance for PBKDF2 and scrypt (ANT-2026-4UJ3SLKG).
+
 ### 0.18.3
 
 **Date:** December 31, 2026.
