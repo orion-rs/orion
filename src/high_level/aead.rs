@@ -178,7 +178,7 @@ pub mod streaming {
     //! - The length of `ciphertext` is not at least [`ABYTES`].
     //! - The received mac does not match the calculated mac when decrypting. This can indicate
     //!   a dropped or reordered message within the stream.
-    //! - More than 2^32-3 * 64 bytes of data are processed when encrypting/decrypting a single chunk.
+    //! - More than `(2^32-2) * 64` bytes of data are processed when sealing/opening a single chunk.
     //! - [`ABYTES`] + `plaintext.len()` overflows when encrypting.
     //! - Failure to generate random bytes securely.
     //!

@@ -10,6 +10,7 @@
 - Fix scrypt error-docs to reflect the cost-parameter limits (ANT-2026-9C6JLSF1).
 - Fix docstring for when exactly Argon2id is data-dependent (ANT-2026-2HS22XW5).
 - Improve performance for PBKDF2 and scrypt (ANT-2026-4UJ3SLKG).
+- Add check for produceable keystream in streaming AEAD before sealing/opening a single chunk (ANT-2026-YZTP4GIK).
 
 ### 0.18.3
 

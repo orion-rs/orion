@@ -48,7 +48,7 @@
 //! - The length of the `ciphertext` is less than [`ABYTES`].
 //! - The received mac does not match the calculated mac when calling [`open_chunk()`]. This can
 //!   indicate a dropped or reordered message within the stream.
-//! - More than `2^32-3 * 64` bytes of data are processed when sealing/opening a single chunk.
+//! - More than `(2^32-2) * 64` bytes of data are processed when sealing/opening a single chunk.
 //! - [`ABYTES`] + `plaintext.len()` overflows when encrypting.
 //! - 64 + (`ciphertext.len()` - [`ABYTES`]) overflows [`u64::MAX`] when decrypting.
 //!
@@ -113,6 +113,10 @@ pub use crate::hazardous::stream::xchacha20::Nonce;
 use crate::hazardous::stream::xchacha20::XChaCha20;
 use core::convert::TryFrom;
 use subtle::ConstantTimeEq;
+
+/// The largest message a single chunk can hold. Keystream block 0 is Poly1305
+/// key and block 1 encrypts the StreamTag, so the message gets blocks `2..=u32::MAX`.
+const MSG_MAX: u64 = (u32::MAX as u64 - 1) * (CHACHA_BLOCKSIZE as u64);
 
 #[derive(Debug, Clone, Copy)]
 /// Tag that indicates the type of message.
@@ -312,6 +316,12 @@ impl StreamXChaCha20Poly1305 {
             .split_first_chunk_mut::<POLY1305_OUTSIZE>()
             .ok_or(UnknownCryptoError)?;
 
+        // Ensure produceable keystream can cover all of `plaintext`
+        // See https://github.com/orion-rs/orion/issues/308.
+        if u64::try_from(plaintext.len()).map_err(|_| UnknownCryptoError)? > MSG_MAX {
+            return Err(UnknownCryptoError);
+        }
+
         let mut block = [0u8; CHACHA_BLOCKSIZE];
         let ad = ad.unwrap_or(&[0u8; 0]);
 
@@ -352,6 +362,12 @@ impl StreamXChaCha20Poly1305 {
         let dst_plaintext = dst_out
             .get_mut(..ciphertext.len())
             .ok_or(UnknownCryptoError)?;
+
+        // Ensure produceable keystream can cover all of `ciphertext`
+        // See https://github.com/orion-rs/orion/issues/308.
+        if u64::try_from(ciphertext.len()).map_err(|_| UnknownCryptoError)? > MSG_MAX {
+            return Err(UnknownCryptoError);
+        }
 
         let mut block = [0u8; CHACHA_BLOCKSIZE];
         let ad = ad.unwrap_or(&[0u8; 0]);
@@ -523,6 +539,15 @@ mod private {
         fn prop_result_never_above_15(input: usize) -> bool {
             padding(input) < 16
         }
+    }
+
+    #[test]
+    fn test_max_values() {
+        let s = StreamXChaCha20Poly1305::new(&SecretKey::from(KEY), &Nonce::from(NONCE));
+        let mut ctx = ChaCha20::new(&s.key, &s.get_nonce());
+        ctx.set_position(2);
+
+        assert_eq!(ctx.keystream_remaining(), MSG_MAX);
     }
 
     #[test]
