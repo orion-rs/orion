@@ -90,7 +90,7 @@ pub(crate) trait HmacHashFunction<const BLOCKSIZE: usize>: Clone {
 }
 
 /// A trait used to define an HMAC function.
-pub(crate) trait HmacFunction {
+pub(crate) trait HmacFunction: Clone {
     /// The output size of the internal hash function used.
     const HASH_FUNC_OUTSIZE: usize;
 
