@@ -61,6 +61,8 @@
 //!   that given key is compromised.
 //! - To securely generate a strong key, use [`SecretKey::generate()`].
 //! - The length of the `plaintext` is not hidden, only its contents.
+//! - It is critical for security that a given key is used with only one construction (avoid
+//!   re-using a key between ChaCha20, XChaCha20 and AEADs built upon these).
 //!
 //! # Example:
 //! ```rust
@@ -191,6 +193,9 @@ pub mod streaming {
     //! - The length of the messages is leaked.
     //! - It is recommended to use `StreamTag::Finish` as tag for the last message. This allows the
     //!   decrypting side to detect if messages at the end of the stream are lost.
+    //! - It is critical for security that a given key is used with only one construction (avoid
+    //!   re-using a key between ChaCha20, XChaCha20 and AEADs built upon these).
+    //!
     //!
     //! # Example:
     //! ```rust

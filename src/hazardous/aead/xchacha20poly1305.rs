@@ -60,6 +60,8 @@
 //!   using a CSPRNG. [`Nonce::generate()`] can be used for this.
 //! - To securely generate a strong key, use [`SecretKey::generate()`].
 //! - The length of the `plaintext` is not hidden, only its contents.
+//! - It is critical for security that a given key is used with only one construction (avoid
+//!   re-using a key between ChaCha20, XChaCha20 and AEADs built upon these).
 //!
 //! # Example:
 //! ```rust
@@ -120,9 +122,6 @@ impl XChaCha20Poly1305 {
     /// # SECURITY:
     /// If this returns [`UnknownCryptoError`], then not all `bytes` have been processed.
     /// Take care to zero out the bytes if this contains sensitive information.
-    ///
-    /// This equates to enryption if `bytes` is the plaintext and decryption if `bytes`
-    /// is the ciphertext.
     pub fn seal_inplace(
         sk: &SecretKey,
         n: &Nonce,

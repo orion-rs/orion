@@ -1,3 +1,14 @@
+### 0.18.4
+
+**Date:** TBD.
+
+**Changelog:**
+- Improve documentation on when a low-order X25519 point error surfaces for X-Wing (ANT-2026-28ZQPQFG).
+- Remove documentation on in-place sealing in AEADs that can, in the worst case, be misleading (ANT-2026-X220CXXG).
+- Improve documentation around avoiding re-use of a `SecretKey` between different ChaCah20(-related) constructions (ANT-2026-BI824OPI).
+- Fix scrypt error-docs to reflect the cost-parameter limits (ANT-2026-9C6JLSF1).
+- Fix docstring for when exactly Argon2id is data-dependent (ANT-2026-2HS22XW5).
+
 ### 0.18.3
 
 **Date:** December 31, 2026.
@@ -18,8 +29,8 @@
 **Date:** December 19, 2026.
 
 **Changelog:**
-- **SECURITY**: ([GHSA-vqwq-233m-mhm2](https://github.com/orion-rs/orion/security/advisories/GHSA-vqwq-233m-mhm2)) (commit [`b9df85206d9b2f077e5c2239d158e78e0e6ba8ac`](https://github.com/orion-rs/orion/commit/b9df85206d9b2f077e5c2239d158e78e0e6ba8ac)).
-- **SECURITY**: ([GHSA-43q9-cfqw-qrgw](https://github.com/orion-rs/orion/security/advisories/GHSA-43q9-cfqw-qrgw)) (commit [`c2e46dde2cad2e3ac59e88e75667deaab6f46010`](https://github.com/orion-rs/orion/commit/c2e46dde2cad2e3ac59e88e75667deaab6f46010)).
+- **SECURITY**: ([GHSA-vqwq-233m-mhm2](https://github.com/orion-rs/orion/security/advisories/GHSA-vqwq-233m-mhm2)) (commit [`b9df85206d9b2f077e5c2239d158e78e0e6ba8ac`](https://github.com/orion-rs/orion/commit/b9df85206d9b2f077e5c2239d158e78e0e6ba8ac)) (ANT-2026-OENH1EGA).
+- **SECURITY**: ([GHSA-43q9-cfqw-qrgw](https://github.com/orion-rs/orion/security/advisories/GHSA-43q9-cfqw-qrgw)) (commit [`c2e46dde2cad2e3ac59e88e75667deaab6f46010`](https://github.com/orion-rs/orion/commit/c2e46dde2cad2e3ac59e88e75667deaab6f46010)) (ANT-2026-PTJQF6EH).
 - Update SECURITY.md policy and add BINSEC-based constant-time codegen testing to CI ([#716](https://github.com/orion-rs/orion/pull/716)).
 - Reject extra parameters in P-H-C strings for Argon2 and scrypt ([#719](https://github.com/orion-rs/orion/pull/719), credits: [baimocn](https://github.com/baimocn)).
 - Various improvements to testing framework ([#707](https://github.com/orion-rs/orion/pull/707), [#709](https://github.com/orion-rs/orion/pull/709), credits: [@chiragroy2007](https://github.com/chiragroy2007)).
@@ -31,8 +42,8 @@
 **Date:** October 30, 2026.
 
 **Changelog:**
-- **SECURITY**: ([GHSA-r7wm-4vf2-h44w](https://github.com/orion-rs/orion/security/advisories/GHSA-r7wm-4vf2-h44w)) ([#689](https://github.com/orion-rs/orion/pull/689)).
-- **SECURITY**: ([GHSA-xcc6-f2jq-43x6](https://github.com/orion-rs/orion/security/advisories/GHSA-xcc6-f2jq-43x6)) ([#690](https://github.com/orion-rs/orion/pull/690)).
+- **SECURITY**: ([GHSA-r7wm-4vf2-h44w](https://github.com/orion-rs/orion/security/advisories/GHSA-r7wm-4vf2-h44w)) ([#689](https://github.com/orion-rs/orion/pull/689)) (ANT-2026-M412KT0X).
+- **SECURITY**: ([GHSA-xcc6-f2jq-43x6](https://github.com/orion-rs/orion/security/advisories/GHSA-xcc6-f2jq-43x6)) ([#690](https://github.com/orion-rs/orion/pull/690)) (ANT-2026-QFWPLK77).
 - Expand the matrix for ML-DSA in full only if heap is available (`alloc`/`safe_api`) ([#680](https://github.com/orion-rs/orion/pull/680)).
   - If `#![no_std]` compute the matrix on-the-fly when needed for ML-DSA operations.
 - Fix parsing Argon2 and Scrypt strings where the `=` and `,` delimiters are swapped ([#684](https://github.com/orion-rs/orion/pull/684)).
