@@ -1,6 +1,6 @@
 // MIT License
 
-// Copyright (c) 2018-2026 The orion Developers
+// Copyright (c) 2018-2027 The orion Developers
 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -54,6 +54,8 @@
 //!   AEAD construction instead. See the [`aead`](super::aead) module for this.
 //! - Only a nonce for XChaCha20 is big enough to be randomly generated using a CSPRNG.
 //! - To securely generate a strong key, use [`SecretKey::generate()`].
+//! - It is critical for security that a given key is used with only one construction (avoid
+//!   re-using a key between ChaCha20, XChaCha20 and AEADs built upon these).
 //!
 //! # Recommendation:
 //! - It is recommended to use [`XChaCha20Poly1305`] when possible.
