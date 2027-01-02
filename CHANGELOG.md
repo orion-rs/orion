@@ -1,3 +1,10 @@
+### 0.18.4
+
+**Date:** TBD.
+
+**Changelog:**
+- Add check for produceable keystream in streaming AEAD before sealing/opening a single chunk (ANT-2026-YZTP4GIK).
+
 ### 0.18.3
 
 **Date:** December 31, 2026.
