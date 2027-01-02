@@ -1,6 +1,6 @@
 // MIT License
 
-// Copyright (c) 2018-2026 The orion Developers
+// Copyright (c) 2018-2027 The orion Developers
 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -72,8 +72,8 @@ use crate::{errors::UnknownCryptoError, hazardous::mac::hmac};
 use core::marker::PhantomData;
 
 /// The F function as described in the RFC.
+/// NOTE: The salt must already have been fed to `hmac` by the caller.
 fn _function_f<Hmac>(
-    salt: &[u8],
     iterations: usize,
     index: u32,
     dk_block: &mut [u8],
@@ -85,7 +85,6 @@ where
     Hmac: hmac::HmacFunction,
 {
     debug_assert_eq!(u_step.len(), Hmac::HASH_FUNC_OUTSIZE);
-    hmac._update(salt)?;
     hmac._update(&index.to_be_bytes())?;
     hmac._finalize(u_step)?;
     debug_assert!(block_len <= u_step.len());
@@ -123,7 +122,9 @@ where
     }
 
     let mut u_step = [0u8; OUTSIZE];
-    let mut hmac = Hmac::_new(padded_password)?;
+    // Cache the hashes salt for re-use
+    let mut salted_hmac = Hmac::_new(padded_password)?;
+    salted_hmac._update(salt)?;
     for (idx, dk_block) in dest.chunks_mut(Hmac::HASH_FUNC_OUTSIZE).enumerate() {
         let idx = u32::try_from(idx).map_err(|_| UnknownCryptoError)?;
         let block_idx = if let Some(bidx) = 1u32.checked_add(idx) {
@@ -133,16 +134,13 @@ where
         };
 
         _function_f(
-            salt,
             iterations,
             block_idx,
             dk_block,
             dk_block.len(),
             &mut u_step,
-            &mut hmac,
+            &mut salted_hmac.clone(),
         )?;
-
-        hmac._reset();
     }
 
     Ok(())

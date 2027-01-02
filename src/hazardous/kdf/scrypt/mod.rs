@@ -1,6 +1,6 @@
 // MIT License
 
-// Copyright (c) 2025-2026 The orion Developers
+// Copyright (c) 2025-2027 The orion Developers
 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -47,12 +47,13 @@
 //!
 //! # Errors:
 //! An error will be returned if:
-//! - `logn` is `0` or `32` making `1 << u32` overflow.
-//! - `logn >= 16 * r` [LOGN_MAX].
+//! - `logn` is `0` or greater than [LOGN_MAX].
+//! - `logn >= 16 * r`.
 //! - `r` or `p` is 0.
 //! - `r * p >=` [RP_MAX].
-//! - `r * 128 * p >=` [RP_BLK_MAX].
-//! - `r * 256 >=` [R_BLK_MAX].
+//! - `r * p >` [RP_BLK_MAX].
+//! - `r >` [R_BLK_MAX].
+//! - `(1 << logn) * 128 * r >=` [i32::MAX].
 //! - The length of `dst_out` is less than 1.
 //! - The hashed password does not match the expected when verifying.
 //! - `salt` is empty when using [`Scrypt::derive_key_encoded`] or parsing a [`PasswordHash`].
@@ -138,7 +139,8 @@ pub const RP_BLK_MAX: u32 = (i32::MAX as u32) / 128;
 pub const R_BLK_MAX: u32 = (i32::MAX as u32) / 256;
 /// scrypt `n * 128 * r` must be less than [i32::MAX].
 const N_MAX: u32 = (i32::MAX as u32) / 128;
-/// scrypt `n * 128 * r` must be less than [i32::MAX].
+/// scrypt `1 << logn` must fit in a [u32]. The usable `logn` is lower and depends on `r`,
+/// as `(1 << logn) * 128 * r` must be less than [i32::MAX].
 pub const LOGN_MAX: u32 = 31;
 /// Minimum [`ScryptPasswordHash`] length.
 pub const PHC_MIN_HASHLEN: usize = 10; // https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md#function-duties
@@ -676,6 +678,22 @@ mod tests {
         assert_eq!(PasswordHash::from_str(valid).unwrap(), hash);
         let costp = hash.cost_params();
         assert_eq!(CostParams::new(16, 8, 1).unwrap(), costp);
+    }
+
+    #[test]
+    fn test_documented_cost_limits() {
+        // logn >= 16 * r
+        assert!(CostParams::new(15, 1, 1).is_ok());
+        assert!(CostParams::new(16, 1, 1).is_err());
+        // r * p > RP_BLK_MAX
+        assert!(CostParams::new(1, 1, RP_BLK_MAX).is_ok());
+        assert!(CostParams::new(1, 1, RP_BLK_MAX + 1).is_err());
+        // r > R_BLK_MAX
+        assert!(CostParams::new(1, R_BLK_MAX, 1).is_ok());
+        assert!(CostParams::new(1, R_BLK_MAX + 1, 1).is_err());
+        // (1 << logn) * 128 * r >= i32::MAX
+        assert!(CostParams::new(20, 15, 1).is_ok());
+        assert!(CostParams::new(20, 16, 1).is_err());
     }
 
     #[cfg(any(feature = "safe_api", feature = "alloc"))]

@@ -1,6 +1,6 @@
 // MIT License
 
-// Copyright (c) 2018-2026 The orion Developers
+// Copyright (c) 2018-2027 The orion Developers
 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -90,7 +90,7 @@ pub(crate) trait HmacHashFunction<const BLOCKSIZE: usize>: Clone {
 }
 
 /// A trait used to define an HMAC function.
-pub(crate) trait HmacFunction {
+pub(crate) trait HmacFunction: Clone {
     /// The output size of the internal hash function used.
     const HASH_FUNC_OUTSIZE: usize;
 

@@ -1,6 +1,6 @@
 // MIT License
 
-// Copyright (c) 2018-2026 The orion Developers
+// Copyright (c) 2018-2027 The orion Developers
 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -66,6 +66,8 @@
 //!   using a CSPRNG.
 //! - To securely generate a strong key, use [`SecretKey::generate()`].
 //! - The length of the `plaintext` is not hidden, only its contents.
+//! - It is critical for security that a given key is used with only one construction (avoid
+//!   re-using a key between ChaCha20, XChaCha20 and AEADs built upon these).
 //!
 //! # Recommendation:
 //! - It is recommended to use [`XChaCha20Poly1305`] when possible.
@@ -203,9 +205,6 @@ impl ChaCha20Poly1305 {
     /// # SECURITY:
     /// If this returns [`UnknownCryptoError`], then not all `bytes` have been processed.
     /// Take care to zero out the bytes if this contains sensitive information.
-    ///
-    /// This equates to enryption if `bytes` is the plaintext and decryption if `bytes`
-    /// is the ciphertext.
     pub fn seal_inplace(
         sk: &SecretKey,
         n: &Nonce,
