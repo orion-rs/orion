@@ -9,6 +9,7 @@
 - Improve documentation around avoiding re-use of a `SecretKey` between different ChaCah20(-related) constructions (ANT-2026-BI824OPI).
 - Fix scrypt error-docs to reflect the cost-parameter limits (ANT-2026-9C6JLSF1).
 - Fix docstring for when exactly Argon2id is data-dependent (ANT-2026-2HS22XW5).
+- Improve performance for PBKDF2 and scrypt (ANT-2026-4UJ3SLKG).
 
 ### 0.18.3
 
