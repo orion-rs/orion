@@ -650,8 +650,11 @@ impl Scrypt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(feature = "safe_api"))]
     use core::str::FromStr;
 
+    #[cfg(any(feature = "safe_api"))]
     #[test]
     fn test_hashlen_max() {
         let cost = CostParams::new(4, 8, 1).unwrap();
