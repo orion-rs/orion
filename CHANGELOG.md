@@ -13,6 +13,7 @@
 - Add check for produceable keystream in streaming AEAD before sealing/opening a single chunk (ANT-2026-YZTP4GIK).
 - Stricter documented nonce restrictions in `hazardous` streaming AEAD (ANT-2026-CFPDEQHD).
 - Mention re-use in ML-KEM/X-Wing explicit randomness documentation (ANT-2026-TD6PEPCJ).
+- Improve internal BLAKE3 state `PartialEq` impl (ANT-2026-UWP44V4T).
 
 ### 0.18.3
 

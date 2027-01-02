@@ -20,10 +20,9 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-use subtle::ConstantTimeEq;
-
 use crate::errors::UnknownCryptoError;
 use crate::util::{array_chunks, drain_buffer, fill_buffer};
+use subtle::{Choice, ConstantTimeEq};
 
 pub(crate) const BLOCK_LEN: usize = 64;
 pub(crate) const CHUNK_LEN: usize = 1024;
@@ -69,14 +68,14 @@ pub(crate) struct ChunkState {
     flags: u32,
 }
 
-impl PartialEq<ChunkState> for ChunkState {
-    fn eq(&self, other: &ChunkState) -> bool {
-        Into::<bool>::into(self.cv.ct_eq(&other.cv))
-            & (self.chunk_counter == other.chunk_counter)
-            & (self.block == other.block)
-            & (self.block_len == other.block_len)
-            & (self.blocks_compressed == other.blocks_compressed)
-            & (self.flags == other.flags)
+impl ConstantTimeEq for ChunkState {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.cv.ct_eq(&other.cv)
+            & self.chunk_counter.ct_eq(&other.chunk_counter)
+            & self.block.ct_eq(&other.block)
+            & self.block_len.ct_eq(&other.block_len)
+            & self.blocks_compressed.ct_eq(&other.blocks_compressed)
+            & self.flags.ct_eq(&other.flags)
     }
 }
 
@@ -203,13 +202,13 @@ pub(crate) struct OutputReader {
     block_n: Option<u64>,
 }
 
-impl PartialEq<OutputReader> for OutputReader {
-    fn eq(&self, other: &OutputReader) -> bool {
-        (self.base_state == other.base_state)
-            & Into::<bool>::into(self.msgs.ct_eq(&other.msgs))
-            & (self.position == other.position)
-            & Into::<bool>::into(self.buffer.ct_eq(&other.buffer))
-            & (self.block_n == other.block_n)
+impl ConstantTimeEq for OutputReader {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.base_state.ct_eq(&other.base_state)
+            & self.msgs.ct_eq(&other.msgs)
+            & self.position.ct_eq(&other.position)
+            & self.buffer.ct_eq(&other.buffer)
+            & Choice::from(u8::from(self.block_n == other.block_n))
     }
 }
 
@@ -298,15 +297,14 @@ pub(crate) struct CFState {
     flags: u32,
 }
 
-impl PartialEq<CFState> for CFState {
-    fn eq(&self, other: &CFState) -> bool {
-        Into::<bool>::into(
-            self.input_chaining_values
-                .ct_eq(&other.input_chaining_values),
-        ) & (self.iv == other.iv)
-            & (self.counter == other.counter)
-            & (self.block_amount == other.block_amount)
-            & (self.flags == other.flags)
+impl ConstantTimeEq for CFState {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.input_chaining_values
+            .ct_eq(&other.input_chaining_values)
+            & self.iv.ct_eq(&other.iv)
+            & self.counter.ct_eq(&other.counter)
+            & self.block_amount.ct_eq(&other.block_amount)
+            & self.flags.ct_eq(&other.flags)
     }
 }
 
