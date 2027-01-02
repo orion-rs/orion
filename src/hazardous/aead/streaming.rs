@@ -54,7 +54,10 @@
 //!
 //! # Security:
 //! - It is critical for security that a given nonce is not re-used with a given key.
-//! - The nonce can be randomly generated using a CSPRNG. [`Nonce::generate()`] can be used for this.
+//! - The nonce should always be generated using a CSPRNG. [`Nonce::generate()`] can be used for this.
+//!   A nonce that is merely unique (such as a counter or an identifier) is __**not**__ sufficient. If it
+//!   is not generated using a CSPRNG, its first 16 bytes must be unique for each stream sealed with a
+//!   given key.
 //! - To securely generate a strong key, use [`SecretKey::generate()`].
 //! - The lengths of the messages are not hidden, only their contents.
 //! - It is recommended to use [`StreamTag::Finish`] as the tag for the last message. This allows the
@@ -267,6 +270,9 @@ impl StreamXChaCha20Poly1305 {
     }
 
     /// Initialize a `StreamXChaCha20Poly1305` struct with a given secret key and nonce.
+    ///
+    /// **SECURITY**: `nonce` should be generated using a CSPRNG. A unique `nonce` is not
+    /// sufficient, its first 16 bytes must be unique for each stream sealed with any given `secret_key`.
     pub fn new(secret_key: &SecretKey, nonce: &Nonce) -> Self {
         let mut inonce = [0u8; INONCEBYTES];
         inonce.copy_from_slice(&nonce.data.bytes[HCHACHA_NONCESIZE..]);

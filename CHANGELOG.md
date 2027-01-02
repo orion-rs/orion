@@ -11,6 +11,7 @@
 - Fix docstring for when exactly Argon2id is data-dependent (ANT-2026-2HS22XW5).
 - Improve performance for PBKDF2 and scrypt (ANT-2026-4UJ3SLKG).
 - Add check for produceable keystream in streaming AEAD before sealing/opening a single chunk (ANT-2026-YZTP4GIK).
+- Stricter documented nonce restrictions in `hazardous` streaming AEAD (ANT-2026-CFPDEQHD).
 
 ### 0.18.3
 
