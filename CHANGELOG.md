@@ -3,6 +3,7 @@
 **Date:** TBD.
 
 **Changelog:**
+- Update copyright year to 2027.
 - Improve documentation on when a low-order X25519 point error surfaces for X-Wing (ANT-2026-28ZQPQFG).
 - Remove documentation on in-place sealing in AEADs that can, in the worst case, be misleading (ANT-2026-X220CXXG).
 - Improve documentation around avoiding re-use of a `SecretKey` between different ChaCah20(-related) constructions (ANT-2026-BI824OPI).
